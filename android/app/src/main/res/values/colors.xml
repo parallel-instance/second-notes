@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Adaptive icon colors match the custom red-and-yellow launcher artwork. -->
-    <color name="ic_launcher_background">#D60000</color>
-    <color name="ic_launcher_foreground">#EBE110</color>
+    <!-- Adaptive icon colors match the black-and-white launcher artwork. -->
+    <color name="ic_launcher_background">#000000</color>
+    <color name="ic_launcher_foreground">#FFFFFF</color>
     
     <!-- Material 3 Light Theme Colors -->
     <color name="md_theme_light_primary">#6750A4</color>
