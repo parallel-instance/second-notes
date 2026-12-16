@@ -46,7 +46,8 @@ internal class NoteUploader(
     // 🆕 v2.14.0 Self-Heal: 404/409 beim PUT heißt, das persistierte "notes/ existiert"-Flag ist stale.
     private val onMissingServerDir: () -> Unit = {},
     // 🆕 v2.14.0: Quelle der persistierten Dir-Flags. null in Tests, die den Flag-Pfad nicht brauchen.
-    private val connectionManager: ConnectionManager? = null
+    private val connectionManager: ConnectionManager? = null,
+    private val relocatedNotes: RelocatedNotes? = null
 ) {
     companion object {
         private const val TAG = "NoteUploader"
@@ -87,11 +88,11 @@ internal class NoteUploader(
         // 🆕 v2.8.0 (Local-Only Folders): Notizen in "nur lokal"-Ordnern nie hochladen.
         // Case-insensitiver Vergleich — Ordnernamen sind im FolderStore case-insensitiv eindeutig.
         val localOnlyFolders = folderStore.getLocalOnlyFolderNames().map { it.lowercase() }.toSet()
-        val pendingNotes = localNotes.filter {
+        val changedNotes = localNotes.filter {
             (it.syncStatus == SyncStatus.LOCAL_ONLY || it.syncStatus == SyncStatus.PENDING) &&
                 it.folderName?.lowercase() !in localOnlyFolders
         }
-        val totalToUpload = pendingNotes.size
+        val totalToUpload = changedNotes.size
 
         if (totalToUpload == 0) {
             Logger.d(TAG, "⏭️ No notes to upload")
@@ -122,7 +123,27 @@ internal class NoteUploader(
 
         // 🆕 v2.16.0: Stand des Servers holen, BEVOR irgendetwas geschrieben wird — sonst
         // gewinnt, wer als Zweiter synct, und der Download sieht den Konflikt nie.
-        val serverSnapshot = fetchServerSnapshot(webdav, serverUrl, pendingNotes)
+        val serverSnapshot = fetchServerSnapshot(webdav, serverUrl, changedNotes)
+
+        // Fehlt die Datei einer schon gesyncten Notiz am Zielpfad, ist sie umgezogen. Kennt der Server
+        // dabei eine neuere Fassung, wird die zuerst eingearbeitet.
+        val reconciled = relocatedNotes
+            ?.reconcile(webdav, serverUrl, changedNotes.filter { eTagCache.getJsonETag(it.id) != null && serverSnapshot.lacks(it) })
+            .orEmpty()
+        val pendingNotes = changedNotes.mapNotNull { note ->
+            when (val outcome = reconciled[note.id]) {
+                null -> note
+                is Reconciled.Upload -> outcome.note
+                else -> null
+            }
+        }
+        val settled = reconciled.values.mapNotNull { outcome ->
+            when (outcome) {
+                is Reconciled.Upload -> null
+                is Reconciled.Conflict -> markConflict(outcome.note, why = "moved_and_edited")
+                is Reconciled.Postponed -> outcome.result
+            }
+        }
 
         // 🆕 v2.7.0 (Folders): benötigte Subdirectories einmalig anlegen (vor parallelem Upload).
         // WebDavClient.createDirectory toleriert 405 (existiert) und macht list()-Fallback bei 404.
@@ -154,7 +175,7 @@ internal class NoteUploader(
         // 🆕 v2.19.0: id → letzter Fehler. Scheitert schon notes-md/, landet hier jeder Einzel-Export.
         val mdFailed = ConcurrentHashMap<String, Exception>()
 
-        val results: List<UploadTaskResult> = coroutineScope {
+        val results: List<UploadTaskResult> = settled + coroutineScope {
             val jobs = pendingNotes.map { note ->
                 async(ioDispatcher) {
                     semaphore.withPermit {
@@ -249,7 +270,8 @@ internal class NoteUploader(
                 for (noteId in successfulNoteIds) {
                     val note = pendingNotes.find { it.id == noteId }
                     if (note != null) {
-                        batchEtagUpdates["content_hash_$noteId"] = computeContentHash(note)
+                        batchEtagUpdates[ETagCache.contentHashKey(noteId)] = computeContentHash(note)
+                        batchEtagUpdates[ETagCache.baseHashKey(noteId)] = note.textHash()
                     }
                 }
 
@@ -458,17 +480,16 @@ internal class NoteUploader(
     /**
      * 🆕 v2.16.0: Stand des Servers vor dem Upload, so weit er günstig zu haben ist.
      *
-     * @param etags Note-ID → ETag der Server-Datei, aus den gelisteten Ordnern.
-     * @param listedFolders Ordner, deren Listing **erfolgreich** war. Nur für die darf aus
-     *   "ID fehlt in [etags]" geschlossen werden, dass die Datei serverseitig nicht existiert.
+     * @param folders Ordner, deren Listing **erfolgreich** war → Note-ID → ETag der Server-Datei. Nur für
+     *   die darf aus einer fehlenden ID geschlossen werden, dass die Datei serverseitig nicht existiert.
      *   Ein fehlgeschlagenes Listing darf niemals einen Upload blockieren.
      */
-    private data class ServerSnapshot(
-        val etags: Map<String, String?> = emptyMap(),
-        val listedFolders: Set<String?> = emptySet()
-    ) {
-        /** Sicher bekannt, dass die Datei der Notiz auf dem Server fehlt. */
-        fun lacks(note: Note) = note.folderName in listedFolders && note.id !in etags
+    private data class ServerSnapshot(val folders: Map<String?, Map<String, String?>> = emptyMap()) {
+        /** Sicher bekannt, dass die Datei der Notiz an ihrem Platz auf dem Server fehlt. */
+        fun lacks(note: Note) = folders[note.folderName]?.containsKey(note.id) == false
+
+        /** ETag am Platz der Notiz. Um Kopien an anderen Plätzen kümmert sich [RelocatedNotes]. */
+        fun etagOf(note: Note) = folders[note.folderName]?.get(note.id)
     }
 
     /**
@@ -495,8 +516,7 @@ internal class NoteUploader(
             .toSet()
         if (foldersToCheck.isEmpty()) return ServerSnapshot()
 
-        val etags = mutableMapOf<String, String?>()
-        val listed = mutableSetOf<String?>()
+        val listed = mutableMapOf<String?, Map<String, String?>>()
         for (folder in foldersToCheck) {
             val resources = try {
                 // null = 404: Ordner fehlt (z. B. neu benannt), damit auch jede Datei darin.
@@ -505,14 +525,12 @@ internal class NoteUploader(
                 Logger.w(TAG, "⚠️ Pre-upload listing failed for folder=$folder: ${e.message}")
                 null
             } ?: continue
-            listed.add(folder)
-            for (resource in resources) {
-                if (resource.isDirectory || !resource.name.endsWith(".json")) continue
-                etags[resource.name.removeSuffix(".json")] = resource.etag
-            }
+            listed[folder] = resources
+                .filter { !it.isDirectory && it.name.endsWith(".json") }
+                .associate { it.name.removeSuffix(".json") to it.etag }
         }
-        Logger.d(TAG, "🔍 Pre-upload snapshot: ${etags.size} server file(s) in ${listed.size} folder(s)")
-        return ServerSnapshot(etags, listed)
+        Logger.d(TAG, "🔍 Pre-upload snapshot: ${listed.values.sumOf { it.size }} server file(s) in ${listed.size} folder(s)")
+        return ServerSnapshot(listed)
     }
 
     /**
@@ -526,9 +544,9 @@ internal class NoteUploader(
         // geleert (clearServerCaches). Beides ist kein Konflikt.
         if (cachedETag.isNullOrBlank()) return false
         // Ordner nicht (erfolgreich) gelistet → kein Urteil.
-        if (note.folderName !in snapshot.listedFolders) return false
+        if (note.folderName !in snapshot.folders) return false
         // Datei serverseitig nicht vorhanden → es gibt nichts zu überschreiben.
-        val serverETag = snapshot.etags[note.id] ?: return false
+        val serverETag = snapshot.etagOf(note) ?: return false
         // Formattolerant: PUT-Header und PROPFIND-getetag unterscheiden sich in W/ und Quotes.
         return !etagsMatch(serverETag, cachedETag)
     }
