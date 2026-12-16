@@ -19,8 +19,8 @@ android {
         applicationId = "xyz.zianrust.secondnotes"
         minSdk = 24
         targetSdk = 36
-        versionCode = 74  // 🆕 v2.26.0 - Settings in groups, Keep import screen
-        versionName = "2.26.0"  // 🆕 v2.26.0 - Settings in groups, Keep import screen
+        versionCode = 75  // v2.26.2 beta: Android 13 adaptive launcher icon
+        versionName = "2.26.2"  // v2.26.2 beta: Android 13 adaptive launcher icon
 
         // APK-Size: nur tatsächlich gepflegte Locales ausliefern. AndroidX/Material/
         // Compose schleppen sonst ~70+ Sprachvarianten in resources.arsc mit. Geräte
