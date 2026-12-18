@@ -19,8 +19,8 @@ android {
         applicationId = "xyz.zianrust.secondnotes"
         minSdk = 24
         targetSdk = 36
-        versionCode = 74  // 🆕 v2.26.0 - Settings in groups, Keep import screen
-        versionName = "2.26.0"  // 🆕 v2.26.0 - Settings in groups, Keep import screen
+        versionCode = 75  // 🆕 v2.27.0 - New design by default, new app icon, sync target fixes
+        versionName = "2.27.0"  // 🆕 v2.27.0 - New design by default, new app icon, sync target fixes
 
         // APK-Size: nur tatsächlich gepflegte Locales ausliefern. AndroidX/Material/
         // Compose schleppen sonst ~70+ Sprachvarianten in resources.arsc mit. Geräte
@@ -95,6 +95,8 @@ android {
     sourceSets {
         getByName("fdroid").kotlin.srcDir("src/noPlay/java")
         getByName("standard").kotlin.srcDir("src/noPlay/java")
+        // E2EE-Testvektoren: dieselbe Datei für JVM-Tests und den Gerätetest auf Android 7.
+        getByName("androidTest").resources.srcDir("src/test/resources")
     }
 
     // Signing configuration for release builds
@@ -239,11 +241,6 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-
-    // 🔐 v1.7.0: AndroidX Security Crypto. Seit v2.17.0 (WP-3) nur noch Migrationspfad —
-    // CredentialStore liest den alten Tink-Store, verschlüsselt selbst per JCA (AES/GCM).
-    // Raus in v2.20.0 (deprecated 2025). EncryptionManager nutzt ohnehin reines JCA, nicht diese Lib.
-    implementation(libs.androidx.security.crypto)
 
     // ═══════════════════════════════════════════════════════════════════════
     // v1.5.0: Jetpack Compose für Settings Redesign

@@ -30,10 +30,26 @@ import okhttp3.OkHttpClient
  * - Session caching (one client per sync operation)
  * - Session cleanup (close client + reset caches)
  */
-class ConnectionManager(private val context: Context, private val prefs: SharedPreferences) {
+class ConnectionManager(
+    private val context: Context,
+    private val prefs: SharedPreferences,
+    // 🆕 v2.27.0: noch nicht bestätigtes Ziel, seine Zugangsdaten stehen noch nicht im CredentialStore
+    private val draft: SyncTargetDraft? = null
+) {
     companion object {
         private const val TAG = "ConnectionManager"
         private const val FALLBACK_TIMEOUT_MS = 8000L
+
+        /** Alles, was über [dirsFingerprint] an der Server-Config hängt. Neue Flags hier eintragen. */
+        private val FINGERPRINTED_FLAGS = listOf(
+            Constants.KEY_NOTES_DIR_ENSURED,
+            Constants.KEY_MD_DIR_ENSURED,
+            Constants.KEY_ASSETS_DIR_ENSURED,
+            Constants.KEY_PRECONDITIONS_UNSUPPORTED,
+            Constants.KEY_STALE_ROOT_CLEANED,
+            Constants.KEY_MD_MIRRORS_HEALED,
+            Constants.KEY_DEEP_PROPFIND_REFUSED
+        )
 
         /**
          * Reads the configured connection timeout from SharedPreferences.
@@ -163,10 +179,13 @@ class ConnectionManager(private val context: Context, private val prefs: SharedP
      * Ergänzend heilen sich die Flags bei 404/409 vom Server (siehe Aufrufer).
      */
     private val dirsFingerprint: String
-        get() = listOf(
+        get() = listOfNotNull(
             prefs.getString(Constants.KEY_SERVER_URL, "").orEmpty(),
             prefs.getString(Constants.KEY_SYNC_FOLDER_NAME, Constants.DEFAULT_SYNC_FOLDER_NAME).orEmpty(),
-            CredentialStore.getUsername(context).orEmpty()
+            CredentialStore.getUsername(context).orEmpty(),
+            // 🆕 v2.27.0 (E2EE-Slice 3): sonst gälte <sf>-e2ee/ nach dem Umschalten als schon angelegt.
+            // Im Klartext-Layout fehlt das Element, der Fingerprint bleibt wie bisher.
+            "e2ee".takeIf { prefs.getBoolean(Constants.KEY_DEBUG_E2EE_LAYOUT, false) }
         ).joinToString("|")
 
     private fun dirEnsured(key: String): Boolean =
@@ -174,6 +193,10 @@ class ConnectionManager(private val context: Context, private val prefs: SharedP
             prefs.getString(Constants.KEY_DIRS_ENSURED_FINGERPRINT, null) == dirsFingerprint
 
     private fun setDirEnsured(key: String, value: Boolean) = prefs.edit {
+        // Alle Flags teilen sich den Fingerprint. Gehören sie noch zum alten, machte der neue sie wieder gültig.
+        if (value && prefs.getString(Constants.KEY_DIRS_ENSURED_FINGERPRINT, null) != dirsFingerprint) {
+            FINGERPRINTED_FLAGS.forEach { remove(it) }
+        }
         putBoolean(key, value)
         if (value) putString(Constants.KEY_DIRS_ENSURED_FINGERPRINT, dirsFingerprint)
     }
@@ -256,8 +279,8 @@ class ConnectionManager(private val context: Context, private val prefs: SharedP
      * v2.14.0: Eigener Client statt WebDavClient; Basic + Digest via okhttp-digest.
      */
     private fun createClient(): WebDavClient? {
-        val username = CredentialStore.getUsername(context) ?: return null
-        val password = CredentialStore.getPassword(context) ?: return null
+        val username = (if (draft != null) draft.username.ifEmpty { null } else CredentialStore.getUsername(context)) ?: return null
+        val password = (if (draft != null) draft.password else CredentialStore.getPassword(context)) ?: return null
 
         Logger.d(TAG, "🔧 Creating WebDavClient")
 

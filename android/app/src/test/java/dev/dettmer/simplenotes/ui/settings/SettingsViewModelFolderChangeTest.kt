@@ -1,6 +1,7 @@
 package dev.dettmer.simplenotes.ui.settings
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import dev.dettmer.simplenotes.models.Note
 import dev.dettmer.simplenotes.models.SyncStatus
 import dev.dettmer.simplenotes.storage.NotesStorage
@@ -12,7 +13,9 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -63,6 +66,8 @@ class SettingsViewModelFolderChangeTest {
 
     @After
     fun tearDown() {
+        // Das Zählen nach dem Wechsel läuft auf IO weiter und käme sonst ohne Main zurück, in einem fremden Test
+        runBlocking { vm.viewModelScope.coroutineContext.job.cancelAndJoin() }
         Dispatchers.resetMain()
         tmpDir.deleteRecursively()
     }
@@ -121,23 +126,20 @@ class SettingsViewModelFolderChangeTest {
         vm.server.onFolderChangeCancelled()
 
         assertEquals(confirmed, vm.server.syncFolderName.value)
-        assertEquals(confirmed, fakePrefs.getString(Constants.KEY_SYNC_FOLDER_NAME, null))
+        assertEquals(confirmed, fakePrefs.getString(Constants.KEY_SYNC_FOLDER_NAME, Constants.DEFAULT_SYNC_FOLDER_NAME))
         assertFalse(vm.server.remoteTargetChangePending.value)
     }
 
-    // ───── Migrate: resetAllSyncStatusToPending() ran, confirmedSyncFolderName advanced ─────
+    // ───── Migrate: nur das Ziel, die Notizen gleicht der nächste Sync ab (ServerSettingsTargetSwitchTest) ─────
     @Test
-    fun `onFolderChangeConfirmedMigrate resets sync status and advances confirmed folder`() {
-        seedNote("synced", SyncStatus.SYNCED)
-        fakePrefs.edit().putString("etag_json_synced", "e1").apply()
+    fun `onFolderChangeConfirmedMigrate stores the target only then`() {
         vm.server.updateSyncFolderName("archive")
+        assertFalse("not before the decision", fakePrefs.contains(Constants.KEY_SYNC_FOLDER_NAME))
 
         vm.server.onFolderChangeConfirmedMigrate()
         awaitCondition { !vm.server.remoteTargetChangePending.value }
 
-        val reloaded = runBlocking { NotesStorage(app).loadAllNotes(forceReload = true) }
-        assertTrue(reloaded.all { it.syncStatus == SyncStatus.PENDING })
-        assertFalse("server caches must be cleared", fakePrefs.contains("etag_json_synced"))
+        assertEquals("archive", fakePrefs.getString(Constants.KEY_SYNC_FOLDER_NAME, null))
     }
 
     // ───── Switch while offline: guard reverts without touching the network layer ─────
@@ -150,7 +152,7 @@ class SettingsViewModelFolderChangeTest {
         vm.server.onFolderChangeConfirmedSwitch()
 
         assertEquals(confirmed, vm.server.syncFolderName.value)
-        assertEquals(confirmed, fakePrefs.getString(Constants.KEY_SYNC_FOLDER_NAME, null))
+        assertEquals(confirmed, fakePrefs.getString(Constants.KEY_SYNC_FOLDER_NAME, Constants.DEFAULT_SYNC_FOLDER_NAME))
         assertFalse(vm.server.remoteTargetChangePending.value)
     }
 

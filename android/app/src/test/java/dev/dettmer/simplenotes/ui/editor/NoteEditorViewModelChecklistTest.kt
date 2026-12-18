@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import dev.dettmer.simplenotes.models.NoteType
 import dev.dettmer.simplenotes.utils.Constants
+import dev.dettmer.simplenotes.utils.OpenViewModels
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
@@ -34,6 +35,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class NoteEditorViewModelChecklistTest {
     private lateinit var tmpDir: File
+    private val viewModels = OpenViewModels()
     private lateinit var app: Application
 
     @Before
@@ -44,6 +46,7 @@ class NoteEditorViewModelChecklistTest {
 
     @After
     fun tearDown() {
+        viewModels.stop()
         Dispatchers.resetMain()
         tmpDir.deleteRecursively()
     }
@@ -60,12 +63,15 @@ class NoteEditorViewModelChecklistTest {
         }
         app = mockk(relaxed = true) {
             every { filesDir } returns tmpDir
+            every { noBackupFilesDir } returns tmpDir
             every { getSharedPreferences(any(), any()) } returns prefs
             every { applicationContext } returns this
         }
-        return NoteEditorViewModel(
-            app,
-            SavedStateHandle(mapOf(NoteEditorViewModel.ARG_NOTE_TYPE to NoteType.CHECKLIST.name))
+        return viewModels.add(
+            NoteEditorViewModel(
+                app,
+                SavedStateHandle(mapOf(NoteEditorViewModel.ARG_NOTE_TYPE to NoteType.CHECKLIST.name))
+            )
         )
     }
 

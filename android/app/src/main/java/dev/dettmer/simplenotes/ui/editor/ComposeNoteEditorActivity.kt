@@ -124,6 +124,9 @@ class ComposeNoteEditorActivity : FragmentActivity() {
         viewModelFactory {
             initializer {
                 val handle = createSavedStateHandle()
+                // Der Handle übernimmt alle Intent-Extras und damit geteilten Text in den gespeicherten Zustand.
+                // Der Intent bleibt ohnehin erhalten, doppelt wird der Zustand nur zu groß (TransactionTooLarge).
+                intent.extras?.keySet()?.forEach { handle.remove<Any?>(it) }
                 handle[NoteEditorViewModel.ARG_NOTE_ID] = intent.getStringExtra(EXTRA_NOTE_ID)
                 handle[NoteEditorViewModel.ARG_NOTE_TYPE] =
                     intent.getStringExtra(EXTRA_NOTE_TYPE) ?: NoteType.TEXT.name
@@ -315,7 +318,7 @@ class ComposeNoteEditorActivity : FragmentActivity() {
         super.onPause()
         // 🆕 v2.2.0: Guard — nur wenn ViewModel bereits initialisiert
         if (isShareTypeChosen) {
-            viewModel.saveOnBack()
+            viewModel.saveOnBack(finishing = isFinishing)
         }
     }
 

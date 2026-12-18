@@ -17,6 +17,7 @@ import dev.dettmer.simplenotes.storage.NotesStorage
 import dev.dettmer.simplenotes.sync.ConnectionManager
 import dev.dettmer.simplenotes.sync.NetworkMonitor
 import dev.dettmer.simplenotes.sync.SyncStateManager
+import dev.dettmer.simplenotes.sync.SyncTarget
 import dev.dettmer.simplenotes.utils.ActivityLog
 import dev.dettmer.simplenotes.utils.Constants
 import dev.dettmer.simplenotes.utils.CredentialStore
@@ -98,11 +99,14 @@ class SimpleNotesApplication : Application(), SingletonImageLoader.Factory {
         }
 
         // 🔐 v2.17.0 (WP-3): Credentials in den AndroidKeyStore-verschlüsselten Store holen —
-        // aus dem alten Tink-Store, aus den regulären Prefs (dort landeten sie bei defektem
-        // Keyset im Klartext) oder aus der Fallback-Datei (Zurückbeförderung).
+        // aus den regulären Prefs (dort landeten sie bis v2.16.1 bei defektem Keyset im
+        // Klartext) oder aus der Fallback-Datei (Zurückbeförderung).
         // Läuft NACH dem File-Logging: Wenn der KeyStore hier repariert wird, ist das der
         // einzige Ort, an dem man das je zu sehen bekommt — vorher fiel die Meldung raus.
         CredentialStore.migrateIfNeeded(this)
+
+        // 🆕 v2.27.0: vor jedem Sync und jeder Einstellung, sonst wäre ein Wechsel direkt nach dem Update unsichtbar
+        SyncTarget.rememberIfUnknown(this, prefs)
 
         // 🆕 v2.2.0: Persistent sync debug logger
         SyncDebugLogger.init(this)

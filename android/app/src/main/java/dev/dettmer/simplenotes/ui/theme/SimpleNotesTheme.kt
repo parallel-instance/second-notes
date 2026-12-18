@@ -106,7 +106,7 @@ private val NewDesignShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
-/** Liest den Beta-Schalter und folgt Änderungen live (Einstellungen laufen in einer anderen Activity). */
+/** Liest den Design-Schalter und folgt Änderungen live (Einstellungen laufen in einer anderen Activity). */
 @Composable
 private fun rememberNewDesign(): Boolean {
     val context = LocalContext.current
@@ -202,11 +202,15 @@ fun SimpleNotesTheme(
         LocalNewDesign provides newDesign,
         LocalUriHandler provides uriHandler
     ) {
+        // Ordinalzahlen statt der Enums: targetState geht in die Schlüssel aller rememberSaveable darunter ein, und
+        // Enums haben in jedem Prozess einen anderen hashCode. Nach einem Prozessende fände kein Screen seinen Zustand.
         Crossfade(
-            targetState = themeMode to colorTheme,
+            targetState = themeMode.ordinal to colorTheme.ordinal,
             animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
             label = "ThemeCrossfade"
-        ) { (mode, palette) ->
+        ) { (modeOrdinal, paletteOrdinal) ->
+            val mode = ThemeMode.entries[modeOrdinal]
+            val palette = ColorTheme.entries[paletteOrdinal]
             val context = LocalContext.current
             val dark = when (mode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()

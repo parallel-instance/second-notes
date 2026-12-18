@@ -102,6 +102,9 @@ object Constants {
     const val DEFAULT_SYNC_FOLDER_NAME = "notes" // Backward compatible default
     const val MAX_SYNC_FOLDER_NAME_LENGTH = 50
 
+    // 🆕 v2.27.0: Ziel, für das der Sync-Status der Notizen gilt (SyncTarget)
+    const val KEY_SYNC_STATE_TARGET = "sync_state_target"
+
     // 🆕 v2.14.0: ETag der zuletzt gesehenen folders.json — erlaubt es dem FolderSyncManager,
     // den GET/PUT-Round-Trip zu überspringen.
     // Das Präfix `etag_json_` ist ABSICHTLICH: die Prefix-Filter in WebDavSyncService.clearServerCaches()
@@ -129,6 +132,10 @@ object Constants {
     // Bewusst ohne `etag_`-Präfix: clearServerCaches() soll ihn nicht räumen.
     const val KEY_E2EE_BLOCKED_MARKER = "e2ee_blocked_marker"
 
+    // 🆕 v2.27.0 (E2EE-Slice 3): Debug-Schalter, schreibt Klartext ins E2EE-Layout (SyncUrlBuilder.e2eeLayout).
+    // Schalter nur in Debug-Builds sichtbar. Slice 4 ersetzt ihn durch den echten E2EE-Zustand.
+    const val KEY_DEBUG_E2EE_LAYOUT = "debug_e2ee_layout"
+
     // 🆕 v2.21.0: SHA-256 des Server-Zertifikats, dem der Nutzer im Verbindungstest vertraut hat
     // (`AB:CD:…`), ein Key je `host:port`. Öffentlicher Wert, deshalb nicht im CredentialStore.
     // Ohne `etag_`-Präfix.
@@ -149,7 +156,8 @@ object Constants {
     const val KEY_DEFAULT_START_IN_PREVIEW_MODE = "default_start_in_preview_mode"
     const val DEFAULT_START_IN_PREVIEW_MODE = true
 
-    // UI-Beta (#131): neues Design für Editor und Übersicht, Default in Debug/Beta an (siehe ThemePreferences)
+    // #131: neues Design für Editor und Übersicht, Standard an. Der Schlüssel behält „beta“, sonst ginge ein
+    // bewusstes Ausschalten aus v2.23.0 bis v2.26.0 verloren.
     const val KEY_NEW_DESIGN = "new_design_beta"
 
     // #131 (E11): Formatierleiste im Text-Editor ein-/ausblenden
