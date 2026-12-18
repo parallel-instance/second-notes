@@ -19,8 +19,8 @@ android {
         applicationId = "xyz.zianrust.secondnotes"
         minSdk = 24
         targetSdk = 36
-        versionCode = 77  // v2.26.4 beta: white-and-black Android 13 adaptive launcher icon
-        versionName = "2.26.4"  // v2.26.4 beta: white-and-white Android 13 adaptive launcher icon
+        versionCode = 78  // v2.26.5 beta: white-and-black Android 13 adaptive launcher icon
+        versionName = "2.26.5"  // v2.26.5 beta: white-and-white Android 13 adaptive launcher icon
 
         // APK-Size: nur tatsächlich gepflegte Locales ausliefern. AndroidX/Material/
         // Compose schleppen sonst ~70+ Sprachvarianten in resources.arsc mit. Geräte
@@ -59,13 +59,13 @@ android {
         buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
     }
-    
+
     // Disable Google dependency metadata for F-Droid/IzzyOnDroid compatibility
     dependenciesInfo {
         includeInApk = false  // Removes DEPENDENCY_INFO_BLOCK from APK
         includeInBundle = false  // Also disable for AAB (Google Play)
     }
-    
+
     // Product Flavors for F-Droid and standard builds
     // Note: APK splits are disabled to ensure single APK output
     flavorDimensions += "distribution"
@@ -76,7 +76,7 @@ android {
             // Flavor exists for future separation (e.g., removing
             // proprietary dependencies from standard builds).
         }
-        
+
         create("standard") {
             dimension = "distribution"
             // Standard builds: currently identical to fdroid.
@@ -105,7 +105,7 @@ android {
             if (keystorePropertiesFile.exists()) {
                 val keystoreProperties = Properties()
                 keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-                
+
                 storeFile = file(keystoreProperties.getProperty("storeFile"))
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
@@ -121,7 +121,7 @@ android {
             versionNameSuffix = "-debug"
             isDebuggable = true
         }
-        
+
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -200,7 +200,7 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
-    
+
     // v1.5.0 Hotfix: Strong Skipping Mode für bessere 120Hz Performance
     // v1.6.1: Feature ist ab dieser Kotlin/Compose Version bereits Standard
     // composeCompiler { }
@@ -300,7 +300,7 @@ ktlint {
     outputToConsole = true
     ignoreFailures = false
     enableExperimentalRules = false
-    
+
     filter {
         exclude("**/generated/**")
         exclude("**/build/**")
@@ -316,7 +316,7 @@ detekt {
     baseline = file("$rootDir/config/detekt/baseline.xml")
     // Flavor-Quellen liegen außerhalb der detekt-Standardpfade.
     source.from("src/play/java", "src/noPlay/java")
-    
+
     // Parallel-Verarbeitung für schnellere Checks
     parallel = true
 }
@@ -325,13 +325,13 @@ detekt {
 // Single source of truth: F-Droid changelogs are reused in the app
 tasks.register<Copy>("copyChangelogsToAssets") {
     description = "Copies F-Droid changelogs to app assets for post-update dialog"
-    
+
     from("$rootDir/../fastlane/metadata/android") {
         include("*/changelogs/*.txt")
     }
-    
+
     into("$projectDir/src/main/assets/changelogs")
-    
+
     // Preserve directory structure: en-US/20.txt, de-DE/20.txt
     eachFile {
         val parts = relativePath.segments
@@ -342,7 +342,7 @@ tasks.register<Copy>("copyChangelogsToAssets") {
             relativePath = RelativePath(true, parts[0], parts[2])
         }
     }
-    
+
     includeEmptyDirs = false
 
     doLast {
