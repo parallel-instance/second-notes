@@ -19,8 +19,8 @@ import java . util . Properties
             applicationId = "xyz.zianrust.secondnotes"
             minSdk = 24
             targetSdk = 36
-            versionCode = 79  // v2.26.6 beta: Android 13 adaptive launcher icon size decreased
-            versionName = "2.26.6"  // v2.26.6 beta: Android 13 adaptive launcher icon size decreased
+            versionCode = 80  // v2.26.7 beta: Android 13 adaptive launcher gradient icon
+            versionName = "2.26.7"  // v2.26.7 beta: Android 13 adaptive launcher gradient icon
 
             // APK-Size: nur tatsächlich gepflegte Locales ausliefern. AndroidX/Material/
             // Compose schleppen sonst ~70+ Sprachvarianten in resources.arsc mit. Geräte
