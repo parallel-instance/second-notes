@@ -19,8 +19,8 @@ android {
         applicationId = "xyz.zianrust.secondnotes"
         minSdk = 24
         targetSdk = 36
-        versionCode = 76  // v2.26.3 beta: black-and-white Android 13 adaptive launcher icon
-        versionName = "2.26.3"  // v2.26.3 beta: black-and-white Android 13 adaptive launcher icon
+        versionCode = 77  // v2.26.4 beta: white-and-black Android 13 adaptive launcher icon
+        versionName = "2.26.4"  // v2.26.4 beta: white-and-white Android 13 adaptive launcher icon
 
         // APK-Size: nur tatsächlich gepflegte Locales ausliefern. AndroidX/Material/
         // Compose schleppen sonst ~70+ Sprachvarianten in resources.arsc mit. Geräte
