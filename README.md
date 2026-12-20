@@ -1,51 +1,34 @@
+>> **A.I made fork. Use at your own risk**.
+
 <div align="center">
 <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="Logo" />
 </div>
 
-<h1 align="center">Simple Notes Sync</h1>
+<h1 align="center">Second Notes</h1>
 
 <div align="center">
 
-[![Release](https://img.shields.io/github/v/release/inventory69/simple-notes-sync?style=for-the-badge&label=Release)](https://github.com/inventory69/simple-notes-sync/releases/latest)
+[![Release](https://img.shields.io/github/v/release/parallel-instance/second-notes?style=for-the-badge&label=Release)](https://github.com/parallel-instance/second-notes/releases/latest)
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://www.android.com/)
 [![License](https://img.shields.io/badge/License-AGPL_v3-blue?style=for-the-badge&logo=gnu)](LICENSE)
 [![Donate](https://img.shields.io/liberapay/receives/inventory?style=for-the-badge&logo=liberapay&logoColor=white&label=Donate)](https://liberapay.com/inventory/)
-
+[![Upstream](https://img.shields.io/badge/Upstream-Simple_Notes_Sync-red?style=flat&logo=github&logoColor=#181717&label=Upstream)](https://github.com/inventory69/simple-notes-sync/)
 </div>
 
 <div align="center">
-
-<a href="https://apt.izzysoft.de/fdroid/index/apk/dev.dettmer.simplenotes">
-<img src="https://gitlab.com/IzzyOnDroid/repo/-/raw/master/assets/IzzyOnDroid.png"
-alt="Get it on IzzyOnDroid" align="center" height="80" /></a>
-
-<a href="https://apps.obtainium.imranr.dev/redirect.html?r=obtainium://add/https://github.com/inventory69/simple-notes-sync">
-<img src="https://github.com/ImranR98/Obtainium/blob/main/assets/graphics/badge_obtainium.png"
-alt="Get it on Obtainium" align="center" height="80" />
-</a>
-
-<a href="https://f-droid.org/packages/dev.dettmer.simplenotes">
-<img src="https://f-droid.org/badge/get-it-on.png"
-alt="Get it on F-Droid" align="center" height="80" /></a>
-
-<a href="https://play.google.com/store/apps/details?id=dev.dettmer.simplenotes">
-<img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png"
-alt="Get it on Google Play" align="center" height="80" /></a>
-
-</div>
-
-<div align="center">
-<strong>SHA-256 hash of the signing certificate:</strong><br />42:A1:C6:13:BB:C6:73:04:5A:F3:DC:81:91:BF:9C:B6:45:6E:E4:4C:7D:CE:40:C7:CF:B5:66:FA:CB:69:F1:6A
+<strong>SHA-256 hash of the signing certificate:</strong><br />4C:3C:8E:5C:EB:D9:73:A9:B9:9A:E0:EB:6D:7B:44:17:01:CB:5B:DB:AF:F4:E2:7C:B5:AF:D4:4F:F6:EA:FB:43
+  
 <br /><br />
 <strong>English</strong> · <a href="README.de.md">Deutsch</a>
 </div>
 
-Notes for Android that work offline and sync with your own WebDAV server. No account, no cloud, no tracking.
+
+Notes for Android that work offline and sync with your own WebDAV server. No account, no coud, no tracking.
 
 I built this so my notes would sync with the WebDAV server at home on their own, as soon as I get home. That is still the core idea. Everything else grew around it, and the app works just as well without any server.
 
 <p align="center">
-  <img src="docs/screenshots/en/1-overview.png" width="250" alt="Notes overview">
+  <img src="docs/screenshots/en/1-overview.png" width="250"alt="Notes overview">
   <img src="docs/screenshots/en/2-editor.png" width="250" alt="Note editor">
   <img src="docs/screenshots/en/3-checklist.png" width="250" alt="Checklist">
   <img src="docs/screenshots/en/4-sync.png" width="250" alt="Self-hosted server settings">
