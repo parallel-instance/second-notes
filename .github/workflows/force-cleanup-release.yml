@@ -1,0 +1,46 @@
+name: Force cleanup release
+
+on:
+  push:
+    paths:
+      - .github/workflows/force-cleanup-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Delete mistaken stable release and remove this workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if gh release view v2.28.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            set +e
+            OUT=$(gh release delete v2.28.0 --repo "$GITHUB_REPOSITORY" --yes 2>&1)
+            RC=$?
+            set -e
+            if [ "$RC" -ne 0 ]; then
+              echo "$OUT"
+              printf '%s\n' "$OUT" > cleanup-error.txt
+              git add cleanup-error.txt
+              git commit -m "debug: release deletion failed"
+              git push origin HEAD:main
+              exit 1
+            fi
+          fi
+
+          git rm .github/workflows/force-cleanup-release.yml
+          git commit -m "chore: remove temporary force-cleanup workflow"
+          git push origin HEAD:main
