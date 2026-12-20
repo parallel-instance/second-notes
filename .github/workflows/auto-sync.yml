@@ -63,35 +63,69 @@ jobs:
             git commit -m "Remove upstream-only workflows not used by this fork"
           fi
 
-      - name: Read version
-        id: version
+      - name: Determine release tag from upstream
+        id: release
         run: |
           VERSION=$(grep 'versionName = ' android/app/build.gradle.kts | sed 's/.*versionName = "\(.*\)".*/\1/')
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Upstream version: $VERSION"
 
-      - name: Create or update the stable release tag on the merged commit
-        run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          TAG="v${VERSION}"
-          # Only tag stable releases (no -beta / pre-release suffix).
-          if [[ "$TAG" == *-* ]]; then
-            echo "Pre-release version ($TAG) - skipping tag creation"
+          BASE_VERSION="${VERSION%%-*}"
+          STABLE_TAG="v${BASE_VERSION}"
+
+          # Only use tags that actually exist upstream. A version bump lands on
+          # main before a release is tagged, so versionName alone must never be
+          # treated as a stable release.
+          UPSTREAM_TAGS=$(git ls-remote --tags --refs upstream \
+            "refs/tags/${STABLE_TAG}" "refs/tags/${STABLE_TAG}-*" \
+            | sed 's#.*refs/tags/##')
+
+          if printf '%s\n' "$UPSTREAM_TAGS" | grep -Fxq "v${VERSION}"; then
+            TAG="v${VERSION}"
+          elif printf '%s\n' "$UPSTREAM_TAGS" | grep -Fxq "$STABLE_TAG"; then
+            TAG="$STABLE_TAG"
+          else
+            # No stable upstream release yet: mirror the newest upstream
+            # pre-release tag for this version (e.g. v2.28.0-beta1).
+            TAG=$(printf '%s\n' "$UPSTREAM_TAGS" \
+              | grep -F "${STABLE_TAG}-" \
+              | sort -V \
+              | tail -n 1 || true)
+          fi
+
+          if [ -z "$TAG" ]; then
+            echo "No upstream release tag for $VERSION yet - waiting"
+            echo "TAG=" >> "$GITHUB_OUTPUT"
+            echo "IS_PRERELEASE=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Upstream ships a tag with the same name. Drop it locally so the tag
-          # points at this fork's merged (customized) commit instead.
+
+          if [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE=true
+          else
+            IS_PRERELEASE=false
+          fi
+
+          echo "Selected release tag: $TAG (prerelease=$IS_PRERELEASE)"
+          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update the release tag on the merged commit
+        if: steps.release.outputs.TAG != ''
+        env:
+          TAG: ${{ steps.release.outputs.TAG }}
+        run: |
+          # Upstream tags its own commit before merging to main, while the fork
+          # carries extra customizations. Point the tag at this fork commit.
           git tag -d "$TAG" >/dev/null 2>&1 || true
           git tag "$TAG"
           echo "Tagged $TAG -> $(git rev-parse --short "$TAG")"
 
-      - name: Push branch and stable tag (only if changed)
+      - name: Push branch and release tag (only if changed)
         run: |
           git push origin main
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          TAG="v${VERSION}"
-          if [[ "$TAG" == *-* ]]; then
-            echo "Pre-release version - skipping tag push"
+          TAG="${{ steps.release.outputs.TAG }}"
+          if [ -z "$TAG" ]; then
+            echo "No release tag to push yet"
             exit 0
           fi
           LOCAL_SHA=$(git rev-parse "$TAG")
