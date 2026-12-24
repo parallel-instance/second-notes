@@ -2,12 +2,15 @@ package dev.dettmer.simplenotes.sync
 
 import com.google.gson.JsonElement
 import dev.dettmer.simplenotes.crypto.E2eeCrypto
+import dev.dettmer.simplenotes.crypto.E2eeException
 import dev.dettmer.simplenotes.crypto.E2eeState
 import dev.dettmer.simplenotes.models.DeletionRecord
 import dev.dettmer.simplenotes.models.DeletionTracker
 import dev.dettmer.simplenotes.sync.webdav.WebDavClient
 import dev.dettmer.simplenotes.utils.Constants
 import dev.dettmer.simplenotes.utils.Logger
+import java.io.IOException
+import java.nio.charset.CharacterCodingException
 import kotlinx.coroutines.CancellationException
 
 internal class DeletionSyncManager(
@@ -28,7 +31,7 @@ internal class DeletionSyncManager(
         return try {
             tracker = downloadRemote(webdav, url) ?: tracker
             merge(tracker, records)
-            webdav.put(url, e2ee().seal(E2eeCrypto.DELETIONS, tracker.toJson().toByteArray()), "application/json")
+            upload(webdav, url, tracker)
             Upload(tracker, true)
         } catch (e: CancellationException) {
             throw e
@@ -36,6 +39,31 @@ internal class DeletionSyncManager(
             Logger.w(TAG, "Ledger update failed (${e.javaClass.simpleName})")
             Upload(merge(tracker, records), false)
         }
+    }
+
+    /**
+     * 🆕 v2.28.0: Diese Notizen leben wieder, weil eine Bearbeitung nach dem endgültigen Löschen hochging. Bliebe ihr Eintrag,
+     * löschten andere Geräte sie ganz statt in den Papierkorb, sobald ihre Datei einmal fehlt. Wie der Desktop.
+     *
+     * Liest frisch, sonst ginge ein Eintrag verloren, den ein anderes Gerät gerade ergänzt hat.
+     */
+    // ponytail: Scheitert das, bleibt der Eintrag stehen, bis er abläuft oder die Notiz wieder hochgeht.
+    fun removeAndUpload(webdav: WebDavClient, url: String, ids: Set<String>) {
+        try {
+            val tracker = downloadRemote(webdav, url) ?: return
+            val listed = ids.filter(tracker::isDeleted)
+            if (listed.isEmpty()) return
+            listed.forEach(tracker::removeDeletion)
+            upload(webdav, url, tracker)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "Ledger clean-up failed (${e.javaClass.simpleName})")
+        }
+    }
+
+    private fun upload(webdav: WebDavClient, url: String, tracker: DeletionTracker) {
+        webdav.put(url, e2ee().seal(E2eeCrypto.DELETIONS, tracker.toJson().toByteArray()), "application/json")
     }
 
     companion object {
@@ -54,6 +82,24 @@ internal class DeletionSyncManager(
                 )
             }
             return tracker
+        }
+
+        /** `null`: fehlt oder ist unlesbar, etwa von einem abgebrochenen Versuch halb geschrieben. Netzfehler werfen. */
+        fun readOrNull(webdav: WebDavClient, url: String, state: E2eeState): DeletionTracker? = try {
+            webdav.readMetadata(url, state, E2eeCrypto.DELETIONS)?.let(::parseLedger)
+        } catch (e: E2eeException) {
+            unreadable(e)
+        } catch (e: CharacterCodingException) {
+            unreadable(e)
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            unreadable(e)
+        }
+
+        private fun unreadable(e: Exception): DeletionTracker? {
+            Logger.w(TAG, "Ignoring an unreadable deletions.json (${e.javaClass.simpleName})")
+            return null
         }
 
         fun merge(tracker: DeletionTracker, records: Collection<DeletionRecord>): DeletionTracker {

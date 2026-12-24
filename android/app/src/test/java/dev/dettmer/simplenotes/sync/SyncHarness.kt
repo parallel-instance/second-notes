@@ -1,5 +1,6 @@
 package dev.dettmer.simplenotes.sync
 
+import android.app.Application
 import android.content.Context
 import dev.dettmer.simplenotes.crypto.E2EE_KEY_ALIAS
 import dev.dettmer.simplenotes.crypto.E2eeCrypto
@@ -55,7 +56,7 @@ internal class SyncHarness {
     private val dir: File = Files.createTempDirectory("sync-harness").toFile()
     private val prefsByName = mutableMapOf<String, FakeSharedPreferences>()
 
-    val context: Context = mockk(relaxed = true) {
+    val context: Application = mockk(relaxed = true) {
         every { applicationContext } returns this@mockk
         every { filesDir } returns File(dir, "files").apply { mkdirs() }
         every { cacheDir } returns File(dir, "cache").apply { mkdirs() }
@@ -158,6 +159,9 @@ internal class FakeWebDav : Dispatcher() {
     private val forced = mutableMapOf<String, Triple<Int, String, String?>>()
     var loseResponse: String? = null
     var afterWrite: ((String) -> Unit)? = null
+
+    /** Läuft, bevor der Request bearbeitet wird: Was hier passiert, kam ihm zuvor. */
+    var beforeRequest: ((String) -> Unit)? = null
     private var etagCounter = 0
 
     /** Vorsprung der Serveruhr für neue Änderungszeiten, ersetzt Warten im Test. */
@@ -165,6 +169,9 @@ internal class FakeWebDav : Dispatcher() {
 
     /** Wie Apache mit `DavDepthInfinity off`. */
     @Volatile var refuseDepthInfinity = false
+
+    /** `Work` und `work` sind derselbe Ordner, es gilt die zuerst angelegte Schreibweise. Wie unter Windows und macOS. */
+    @Volatile var ignoreCase = false
 
     /** Schreibweise der `href` im PROPFIND, etwa absolut oder mit doppelten Schrägstrichen wie bei manchen Servern. */
     @Volatile var hrefOf: (String) -> String = { it }
@@ -220,8 +227,9 @@ internal class FakeWebDav : Dispatcher() {
 
     @Synchronized override fun dispatch(request: RecordedRequest): MockResponse {
         val method = request.method.orEmpty()
-        val path = request.requestUrl?.encodedPath ?: "/"
+        val path = stored(request.requestUrl?.encodedPath ?: "/")
         requests += "$method $path"
+        beforeRequest?.invoke("$method $path")
         forcedResponse(path, method)?.let { return it }
         return response(request, method, path).also { response ->
             if (method in WRITE_METHODS) afterWrite?.invoke("$method $path")
@@ -229,6 +237,12 @@ internal class FakeWebDav : Dispatcher() {
                 response.setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
             }
         }
+    }
+
+    private fun stored(path: String): String {
+        if (!ignoreCase || path in files || path in dirs) return path
+        val known = (files.keys + dirs).firstOrNull { it.equals(path, ignoreCase = true) }
+        return known ?: (stored(parentOf(path)) + path.removePrefix(parentOf(path)))
     }
 
     private fun response(request: RecordedRequest, method: String, path: String): MockResponse =

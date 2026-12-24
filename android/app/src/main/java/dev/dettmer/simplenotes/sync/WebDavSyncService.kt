@@ -17,6 +17,7 @@ import dev.dettmer.simplenotes.sync.webdav.WebDavClient
 import dev.dettmer.simplenotes.sync.webdav.WebDavException
 import dev.dettmer.simplenotes.sync.webdav.WebDavResource
 import dev.dettmer.simplenotes.sync.webdav.etagsMatch
+import dev.dettmer.simplenotes.sync.webdav.isWebDavNotFound
 import dev.dettmer.simplenotes.utils.ActivityLog
 import dev.dettmer.simplenotes.utils.AssetReferences
 import dev.dettmer.simplenotes.utils.Constants
@@ -54,7 +55,8 @@ data class UploadBatchResult(
     // 🆕 v2.19.0: MD-Spiegel, deren Export/Löschung scheiterte (id → Fehler) — die JSON ist trotzdem oben.
     val markdownFailed: Map<String, Exception> = emptyMap(),
     // Notizen, deren PUT nach allen Versuchen scheiterte. Sie bleiben PENDING.
-    val failedCount: Int = 0
+    val failedCount: Int = 0,
+    val uploadedIds: Set<String> = emptySet()
 )
 
 /**
@@ -229,7 +231,6 @@ class WebDavSyncService(
         eTagCache = eTagCache,
         urlBuilder = urlBuilder,
         folderStore = folderStore,
-        connectionManager = connectionManager,
         pendingDeletions = PendingServerDeletions(context),
         markdownSyncManager = markdownSyncManager,
         markdownEnabled = ::markdownFeaturesEnabled,
@@ -432,19 +433,27 @@ class WebDavSyncService(
      * derselbe Server nur eine neue Adresse bekommt.
      *
      * Passt der ETag noch, ist es dieselbe Datei und der Download fällt weg. Behalten wird er auch bei einer hier
-     * geänderten Notiz: Liegt auf dem neuen Ziel eine andere Fassung, gibt das einen Konflikt, statt sie blind zu
-     * überschreiben.
+     * geänderten Notiz: Liegt auf dem neuen Ziel ein anderer Text, gibt das einen Konflikt, statt ihn blind zu
+     * überschreiben. Ist es noch der zuletzt gemeinsame, lädt die Änderung hoch ([RelocatedNotes.adoptUnchanged]).
      *
      * Scheitert das Listing, scheitert der Sync, und der nächste gleicht erneut ab.
      */
     private suspend fun adoptNewTarget(webdav: WebDavClient, serverUrl: String) {
         val notes = storage.loadAllNotes(forceReload = true).associateBy { it.id }
         // Nur-lokale Ordner überspringt auch der Download, dort zählt eine Notiz nicht als vorhanden.
-        val present = relocatedNotes.listCopies(webdav, serverUrl, notes.keys).filterValues { !folderStore.isLocalOnly(it.folder) }
+        val files = webdav.findNoteFiles(urlBuilder, connectionManager, serverUrl, notes.keys)
+        files.failure?.let { throw it }
+        val present = files.newest().filterValues { !folderStore.isLocalOnly(it.folder) }
         val keepBaseOf = present.filter { (id, copy) ->
             notes.getValue(id).syncStatus.holdsLocalEdit || etagsMatch(copy.etag, eTagCache.getJsonETag(id))
         }
         clearServerCaches(prefs, keepBaseOf.keys)
+        val edited = keepBaseOf.mapKeys { (id, _) -> notes.getValue(id) }.filter { (note, copy) ->
+            val known = eTagCache.getJsonETag(note.id)
+            // Ein offener Konflikt bleibt offen. Ohne gemerkten ETag lädt die Notiz ohnehin hoch.
+            note.syncStatus == SyncStatus.PENDING && known != null && !etagsMatch(copy.etag, known)
+        }
+        relocatedNotes.adoptUnchanged(webdav, serverUrl, edited)
         val count = storage.resetAllSyncStatusToPending(except = present.keys)
         Logger.i(TAG, "🔀 Sync target changed: ${present.size} notes already there, $count queued for upload")
     }
@@ -616,7 +625,7 @@ class WebDavSyncService(
     internal suspend fun startMigration(passphrase: String, recovery: String, replaceLeftover: Boolean = false): MigrationStatus =
         migrationPaused { run(passphrase, recovery, replaceLeftover) }
 
-    /** Nur bis SOURCE, siehe [E2eeMigration.abort]. */
+    /** Siehe [E2eeMigration.abort]. */
     internal suspend fun abortMigration(): MigrationStatus = migrationPaused { abort() }
 
     private suspend fun migrationPaused(action: suspend E2eeMigration.() -> MigrationStatus) = withSyncPaused {
@@ -710,12 +719,12 @@ class WebDavSyncService(
         return@withContext try {
             val webdav = getOrCreateWebDavClient() ?: return@withContext SyncResult(
                 isSuccess = false,
-                errorMessage = "Server-Zugangsdaten nicht konfiguriert"
+                errorMessage = context.getString(R.string.error_credentials_not_configured)
             )
 
             val serverUrl = getServerUrl() ?: return@withContext SyncResult(
                 isSuccess = false,
-                errorMessage = "Server-URL nicht konfiguriert"
+                errorMessage = context.getString(R.string.error_server_url_not_configured)
             )
 
             // Only test if directory exists or can be created
@@ -870,6 +879,21 @@ class WebDavSyncService(
         }
     }
 
+    /** Prüft den Marker und merkt sich das Ergebnis. @return `null` = weiter, sonst das Ergebnis, mit dem der Lauf endet. */
+    private fun passE2eeGate(webdav: WebDavClient, serverUrl: String): SyncResult? {
+        val state = E2eeGate.state(context, webdav, urlBuilder, serverUrl)
+        E2eeGate.record(context, prefs, urlBuilder.getE2eeMarkerUrl(serverUrl), state)
+        if (!state.canSync) {
+            return SyncResult(
+                isSuccess = false,
+                e2eeBlocked = true,
+                errorMessage = context.getString(E2eeGate.blockedMessage(state))
+            )
+        }
+        runState = state
+        return null
+    }
+
     // Abbau: TECH_DEBT_ROADMAP.md Slice 4
     @Suppress("CyclomaticComplexMethod", "LongMethod")
     private suspend fun syncNotesInternal(): SyncResult = withContext(ioDispatcher) {
@@ -886,8 +910,10 @@ class WebDavSyncService(
 
         try {
             // 🆕 v2.28.0 (E2EE-Slice 4B): Erst nach DONE läuft der normale Sync, dann schon im selben Aufruf.
-            if (E2eeGate.migrating(context) && runMigration().reason != MigrationStop.FINISHED) {
-                return@withContext migrationBlocked()
+            // Auch, wenn sie dabei endet, weil ein anderes Gerät den Ordner übernommen hat: Dann sperrt das Gate wie sonst.
+            if (E2eeGate.migrating(context)) {
+                runMigration()
+                if (E2eeGate.migrating(context)) return@withContext migrationBlocked()
             }
             // 🆕 v2.28.0: Der Debug-Schalter aus Slice 3 ist weg. Wer ihn an hatte, lädt einmal alles nach <sf>/ hoch,
             // sonst gälten die Notizen aus <sf>-e2ee/ als synchron, fehlten im Listing und landeten im Papierkorb.
@@ -945,17 +971,7 @@ class WebDavSyncService(
                 // Bewusst ohne Cache: ein einziger Lauf reicht, um in einen toten Ordner zu schreiben.
                 // Prüffehler werfen → normaler Fehlerpfad unten, nichts geschrieben.
                 // 🆕 v2.28.0 (Slice 4): Mit passendem Schlüssel weiter, alles Weitere verschlüsselt ([e2ee]).
-                val markerUrl = urlBuilder.getE2eeMarkerUrl(serverUrl)
-                val e2eeState = E2eeGate.state(context, webdav, urlBuilder, serverUrl)
-                E2eeGate.record(context, prefs, markerUrl, e2eeState)
-                if (!e2eeState.canSync) {
-                    return@withContext SyncResult(
-                        isSuccess = false,
-                        e2eeBlocked = true,
-                        errorMessage = context.getString(E2eeGate.blockedMessage(e2eeState))
-                    )
-                }
-                runState = e2eeState
+                passE2eeGate(webdav, serverUrl)?.let { return@withContext it }
 
                 var syncedCount = 0
                 var conflictCount = 0
@@ -987,7 +1003,12 @@ class WebDavSyncService(
                 }
 
                 // 🆕 Bild-Attachments: -assets/ sicherstellen + einziges PROPFIND für alle drei Diffs
-                val referencedAssets = AssetReferences.extractAllReferenced(storage.loadAllNotes())
+                // 🔧 v2.28.0: Ohne Notizen, die nur noch hier liegen: aus nur lokalen Ordnern und auf dem Server gelöschte.
+                val referencedAssets = AssetReferences.extractAllReferenced(
+                    storage.loadAllNotes().filterNot {
+                        folderStore.isLocalOnly(it.folderName) || it.syncStatus == SyncStatus.DELETED_ON_SERVER
+                    }
+                )
                 var serverAssets =
                     assetSyncManager.listServerAssetsIfNeeded(webdav, serverUrl, referencedAssets)
 
@@ -1000,6 +1021,7 @@ class WebDavSyncService(
                 // Upload local notes
                 // 🆕 v1.11.0: UploadBatchResult enthält zusätzlich MD-Export-IDs für Import-Exclusion
                 var markdownExportedNoteIds: Set<String> = emptySet()
+                var uploadedIds: Set<String> = emptySet()
                 // 🆕 IDs whose JSON was adopted at a tied timestamp (server edit wins) — these
                 // must be excluded from MD import so a divergent MD mirror cannot override JSON.
                 var adoptedFromDownloadIds: Set<String> = emptySet()
@@ -1019,10 +1041,14 @@ class WebDavSyncService(
                     // 404/409 das Flag gelöscht. Im selben Lauf anlegen und alles einmal nachschieben, sonst
                     // meldete dieser Sync Erfolg und erst der nächste lud hoch. Fehlte nur ein Unterordner,
                     // legt ensure nichts an und es bleibt bei einem Versuch.
-                    if (uploadResult.failedCount > 0 &&
-                        !connectionManager.notesDirEnsured &&
-                        ensureNotesDirectoryExists(webdav, notesUrl)
-                    ) {
+                    val folderLost = uploadResult.failedCount > 0 && !connectionManager.notesDirEnsured
+                    // Im E2EE-Layout liegt der Marker in diesem Ordner. Ein anderes Gerät hat dann ausgeschaltet, und
+                    // neu angelegt stünde der Ordner ohne Marker da. Im Klartext keine zweite Prüfung.
+                    // ponytail: zwischen Prüfung und MKCOL bleibt ein Fenster von einem Request.
+                    if (folderLost && urlBuilder.e2eeLayout) {
+                        passE2eeGate(webdav, serverUrl)?.let { return@withContext it }
+                    }
+                    if (folderLost && ensureNotesDirectoryExists(webdav, notesUrl)) {
                         resetAfterFolderRecreated()
                         serverAssets = assetSyncManager.listServerAssetsIfNeeded(webdav, serverUrl, referencedAssets)
                         uploadReferencedAssets(webdav, serverUrl, referencedAssets, serverAssets).let {
@@ -1034,7 +1060,8 @@ class WebDavSyncService(
                             uploadedCount = uploadResult.uploadedCount + retry.uploadedCount,
                             markdownExportedNoteIds = uploadResult.markdownExportedNoteIds + retry.markdownExportedNoteIds,
                             conflictCount = uploadResult.conflictCount + retry.conflictCount,
-                            markdownFailed = uploadResult.markdownFailed + retry.markdownFailed
+                            markdownFailed = uploadResult.markdownFailed + retry.markdownFailed,
+                            uploadedIds = uploadResult.uploadedIds + retry.uploadedIds
                         )
                     }
                     uploadFailedCount = uploadResult.failedCount
@@ -1043,6 +1070,7 @@ class WebDavSyncService(
                     mdFailedIds += uploadResult.markdownFailed.keys
                     mdLastError = uploadResult.markdownFailed.values.lastOrNull() ?: mdLastError
                     markdownExportedNoteIds = uploadResult.markdownExportedNoteIds
+                    uploadedIds = uploadResult.uploadedIds
                     Logger.d(
                         TAG,
                         "✅ Uploaded: ${uploadResult.uploadedCount} notes, " +
@@ -1077,7 +1105,7 @@ class WebDavSyncService(
 
                 // Re-Seed ist Pflicht: deleteFromServer entfernt die ID lokal, das Seeding fügt
                 // sie aus dem Ledger wieder ein (nötig für detectDeletions.purgedRemotely).
-                seedDeletionTrackerFromSharedLedger(webdav, serverUrl, pendingOutcome.ledger)
+                seedDeletionTrackerFromSharedLedger(webdav, serverUrl, uploadedIds, pendingOutcome.ledger)
 
                 // 🆕 v1.8.0: Phase 3 - Downloading (Phase wird nur bei echten Downloads gesetzt)
                 Logger.d(TAG, "📍 Step 5: Downloading remote notes")
@@ -1091,6 +1119,7 @@ class WebDavSyncService(
                 // 🆕 v2.14.0: aus dem Root-Listing für den folders.json-Fast-Path.
                 var foldersJsonEtag: String? = null
                 var newFoldersDiscovered = false
+                var hiddenOnServer = true
                 try {
                     Logger.d(TAG, "⬇️ Downloading remote notes...")
                     val downloadResult = downloadRemoteNotes(
@@ -1102,6 +1131,9 @@ class WebDavSyncService(
                         // were parsed into Notes with a fresh random UUID each sync.
                         // Legacy v1.2.0 users can still migrate via restoreFromServer().
                         includeRootFallback = false,
+                        awaitingDeletion = {
+                            PendingServerDeletions(context).getForCurrentTarget().filterNot { it.isMove }.mapTo(mutableSetOf()) { it.id }
+                        },
                         onProgress = { current, total, noteTitle ->
                             // 🆕 v1.10.0-P2: Pass actual total from ParallelDownloader for determinate progress
                             SyncStateManager.updateProgress(
@@ -1122,6 +1154,7 @@ class WebDavSyncService(
                     adoptedFromDownloadIds = downloadResult.adoptedNoteIds
                     foldersJsonEtag = downloadResult.foldersJsonEtag
                     newFoldersDiscovered = downloadResult.newFoldersDiscovered
+                    hiddenOnServer = downloadResult.hiddenOnServer
                     Logger.d(
                         TAG,
                         "✅ Downloaded: ${downloadResult.downloadedCount} notes, " +
@@ -1145,7 +1178,7 @@ class WebDavSyncService(
                     throw e
                 }
 
-                downloadAndGcAssets(webdav, serverUrl, serverAssets).let {
+                downloadAndGcAssets(webdav, serverUrl, serverAssets, hiddenOnServer).let {
                     assetFailedCount += it.failed
                     assetLastError = it.lastError ?: assetLastError
                 }
@@ -1348,7 +1381,19 @@ class WebDavSyncService(
             val pending = queue.prepare(urlBuilder.getNotesUrl(serverUrl), DeviceIdGenerator.getDeviceId(context))
             if (pending.isEmpty()) return PendingDeletionsOutcome(0, null)
             val local = storage.loadAllNotes().associateBy { it.id }
-            val done = pending.mapNotNull { entry -> processDeletion(queue, entry, local[entry.id]) }
+            // 🆕 v2.28.0: Lebt die Notiz hier in einem nur lokalen Ordner weiter, landet sie auf anderen Geräten im Papierkorb,
+            // dort geht kein Text verloren. Ohne gecachten ETag fehlt der Bezugspunkt (Server ohne ETags, „Meine behalten“).
+            val purges = pending.filter { !it.isMove && !it.confirmed && local[it.id] == null && eTagCache.getJsonETag(it.id) != null }
+            val spared = if (purges.isEmpty()) {
+                emptySet()
+            } else {
+                // Ein Listing für alle, auch wenn der ganze Papierkorb geleert wird.
+                val files = webdav.findNoteFiles(urlBuilder, connectionManager, serverUrl, purges.mapTo(mutableSetOf()) { it.id })
+                relocatedNotes.spareUnseenEdits(webdav, serverUrl, purges, files)
+            }
+            val done = pending.filterNot { it.id in spared }.mapNotNull { entry ->
+                if (keepsForeignEdit(webdav, serverUrl, entry, local[entry.id])) null else processDeletion(queue, entry, local[entry.id])
+            }
             // Moves und Notizen, die hier in einem nur lokalen Ordner weiterleben, räumen nur einen Pfad. Im Ledger
             // tilgten andere Geräte sie endgültig, ohne Eintrag legen sie sie in den Papierkorb.
             val pathOnly = done.filter { it.isMove || local[it.id]?.let { note -> folderStore.isLocalOnly(note.folderName) } == true }
@@ -1375,6 +1420,31 @@ class WebDavSyncService(
             Logger.w(TAG, "Pending deletions failed (${e.javaClass.simpleName})")
             PendingDeletionsOutcome(0, null)
         }
+    }
+
+    /**
+     * 🆕 v2.28.0: Hat ein anderes Gerät die Datei am alten Platz geändert, seit unser Upload sie ersetzt hat? Dann bleibt sie
+     * liegen, und die Notiz wird zum Konflikt. Auch `true`, wenn das gerade nicht festzustellen ist.
+     *
+     * Kostet ein PROPFIND je verschobener Notiz. Ein Listing je Ordner wäre billiger, aber bei einem großen Ordner schon
+     * alt, bis die letzte Datei an der Reihe ist.
+     */
+    // ponytail: zwischen Nachsehen und DELETE bleiben Millisekunden, `If-Match` schlösse sie nur auf Servern, die es dort auswerten.
+    private suspend fun keepsForeignEdit(webdav: WebDavClient, serverUrl: String, entry: PendingDeletion, local: Note?): Boolean {
+        // Im E2EE-Layout ist die Datei am „alten Platz“ die gültige. In allen anderen Fällen löscht processDeletion
+        // sie nicht, oder die Notiz selbst ist gelöscht.
+        if (entry.etag == null || urlBuilder.e2eeLayout) return false
+        if (local?.syncStatus != SyncStatus.SYNCED || local.folderName == entry.folderName) return false
+        val current = try {
+            webdav.list(urlBuilder.getNotesFolderUrl(serverUrl, entry.folderName) + "${entry.id}.json", 0).firstOrNull()?.etag
+        } catch (e: IOException) {
+            if (e.isWebDavNotFound()) return false
+            Logger.w(TAG, "⚠️ Old file of ${entry.id} not checked, next sync tries again: ${e.message}")
+            return true
+        }
+        if (etagsMatch(current, entry.etag)) return false
+        noteUploader.markConflict(local, why = "moved_and_edited")
+        return true
     }
 
     private suspend fun processDeletion(queue: PendingServerDeletions, entry: PendingDeletion, local: Note?): PendingDeletion? {
@@ -1416,10 +1486,15 @@ class WebDavSyncService(
         }
     }
 
-    /** @param prefetched frisch gemergter Ledger aus [processPendingServerDeletions] — spart das GET. */
+    /**
+     * @param uploaded in diesem Lauf hochgeladen. Diese Notizen leben wieder und verlieren ihren Eintrag, außer sie wurden
+     * hier inzwischen selbst endgültig gelöscht.
+     * @param prefetched frisch gemergter Ledger aus [processPendingServerDeletions] — spart das GET.
+     */
     private fun seedDeletionTrackerFromSharedLedger(
         webdav: WebDavClient,
         serverUrl: String,
+        uploaded: Set<String>,
         prefetched: DeletionTracker? = null
     ) {
         try {
@@ -1428,7 +1503,10 @@ class WebDavSyncService(
             if (remoteLedger.deletedNotes.isEmpty()) return
             val localTracker = storage.loadDeletionTracker()
             val now = System.currentTimeMillis()
-            remoteLedger.deletedNotes.forEach { record -> localTracker.upsertIfNewer(record) }
+            val revived = uploaded.filterTo(mutableSetOf()) { remoteLedger.isDeleted(it) && storage.loadNoteSync(it) != null }
+            if (revived.isNotEmpty()) deletionSyncManager.removeAndUpload(webdav, url, revived)
+            remoteLedger.deletedNotes.filterNot { it.id in revived }.forEach(localTracker::upsertIfNewer)
+            revived.forEach(localTracker::removeDeletion)
             localTracker.pruneOlderThan(Constants.TRASH_RETENTION_MS, now)
             storage.saveDeletionTracker(localTracker)
             Logger.d(TAG, "📋 Seeded local DeletionTracker from shared ledger (${remoteLedger.deletedNotes.size} remote records)")
@@ -1479,12 +1557,15 @@ class WebDavSyncService(
      * frisch aktualisierten Korpus (inkl. der soeben heruntergeladenen Notizen). Danach
      * Mark-and-Sweep-GC. Best-effort, wie [uploadReferencedAssets].
      *
+     * @param hiddenOnServer Der Server hält noch Notizen aus hier nur lokalen Ordnern. Ihre Bilder sind hier nicht bekannt,
+     *   deshalb bleiben dort dann auch die, die nur solche Ordner zeigen.
      * @return nicht übertragene Assets, wie [uploadReferencedAssets].
      */
     private suspend fun downloadAndGcAssets(
         webdav: WebDavClient,
         serverUrl: String,
-        serverAssets: Map<String, WebDavResource>?
+        serverAssets: Map<String, WebDavResource>?,
+        hiddenOnServer: Boolean
     ): AssetTransferCount {
         return try {
             val freshNotes = storage.loadAllNotes(forceReload = true)
@@ -1506,7 +1587,8 @@ class WebDavSyncService(
                 serverUrl,
                 freshNotes,
                 assets,
-                allowRemoteSweep = freshNotes.isNotEmpty()
+                allowRemoteSweep = freshNotes.isNotEmpty(),
+                onlyHere = { !hiddenOnServer && folderStore.isLocalOnly(it.folderName) }
             )
             count
         } catch (e: Exception) {
@@ -1564,6 +1646,7 @@ class WebDavSyncService(
         includeRootFallback: Boolean = false,
         forceOverwrite: Boolean = false,
         deletionTracker: DeletionTracker = storage.loadDeletionTracker(),
+        awaitingDeletion: suspend () -> Set<String> = { emptySet() },
         onProgress: (current: Int, total: Int, fileName: String) -> Unit = { _, _, _ -> }
     ): DownloadResult = noteDownloader.downloadAll(
         webdav = webdav,
@@ -1571,6 +1654,7 @@ class WebDavSyncService(
         includeRootFallback = includeRootFallback,
         forceOverwrite = forceOverwrite,
         deletionTracker = deletionTracker,
+        awaitingDeletion = awaitingDeletion,
         onProgress = onProgress
     )
 
@@ -1609,6 +1693,19 @@ class WebDavSyncService(
         }
     }
 
+    /** Mindestens eine Notiz im Sync-Ordner oder, wie bis v1.2.0, direkt auf dem Server. Wirft, wenn der Sync-Ordner nicht lesbar ist. */
+    private fun holdsNotes(webdav: WebDavClient, serverUrl: String): Boolean {
+        val files = webdav.findNoteFiles(urlBuilder, connectionManager, serverUrl, ids = null)
+        if (files.newest().isNotEmpty()) return true
+        files.failure?.let { throw it }
+        return try {
+            webdav.list(serverUrl.trimEnd('/')).any { it.isNoteFile }
+        } catch (e: IOException) {
+            Logger.w(TAG, "Server root not listed, no old notes to restore: ${e.message}")
+            false
+        }
+    }
+
     // Abbau: TECH_DEBT_ROADMAP.md Slice 4
     @Suppress("CyclomaticComplexMethod", "LongMethod")
     private suspend fun restoreFromServerPaused(
@@ -1619,13 +1716,13 @@ class WebDavSyncService(
         return@withContext try {
             val webdav = getOrCreateWebDavClient() ?: return@withContext RestoreResult(
                 isSuccess = false,
-                errorMessage = "Server-Zugangsdaten nicht konfiguriert",
+                errorMessage = context.getString(R.string.error_credentials_not_configured),
                 restoredCount = 0
             )
 
             val serverUrl = getServerUrl() ?: return@withContext RestoreResult(
                 isSuccess = false,
-                errorMessage = "Server-URL nicht konfiguriert",
+                errorMessage = context.getString(R.string.error_server_url_not_configured),
                 restoredCount = 0
             )
 
@@ -1644,6 +1741,16 @@ class WebDavSyncService(
                 return@withContext RestoreResult(
                     isSuccess = false,
                     errorMessage = context.getString(R.string.restore_e2ee_blocked),
+                    restoredCount = 0
+                )
+            }
+
+            // 🐛 v2.28.0: vor dem Löschen. Bisher war der ganze Bestand weg, wenn auf dem Server nichts lag.
+            if (mode == dev.dettmer.simplenotes.backup.RestoreMode.REPLACE && !emptyIsSuccess && !holdsNotes(webdav, serverUrl)) {
+                Logger.w(TAG, "⚠️ No notes found on server, keeping the local ones")
+                return@withContext RestoreResult(
+                    isSuccess = false,
+                    errorMessage = context.getString(R.string.restore_server_no_notes),
                     restoredCount = 0
                 )
             }
@@ -1700,7 +1807,7 @@ class WebDavSyncService(
                 Logger.w(TAG, "⚠️ No notes found on server!")
                 return@withContext RestoreResult(
                     isSuccess = false,
-                    errorMessage = "Keine Notizen auf Server gefunden",
+                    errorMessage = context.getString(R.string.restore_server_no_notes),
                     restoredCount = 0
                 )
             }
@@ -1710,6 +1817,8 @@ class WebDavSyncService(
             if (result.downloadedCount > 0) {
                 val deletionTracker = storage.loadDeletionTracker()
                 val allNotes = storage.loadAllNotes()
+                // 🔧 v2.28.0: wie beim Restore aus einem Backup. Ein alter Löschauftrag nähme die Notiz gleich wieder weg.
+                PendingServerDeletions(context).keepNotes(allNotes.filterNot { folderStore.isLocalOnly(it.folderName) }.map { it.id })
                 var trackingModified = false
 
                 allNotes.forEach { note ->
@@ -1749,7 +1858,7 @@ class WebDavSyncService(
             Logger.e(TAG, "═══════════════════════════════════════")
             RestoreResult(
                 isSuccess = false,
-                errorMessage = e.message ?: "Unbekannter Fehler",
+                errorMessage = e.message ?: context.getString(R.string.sync_error_unknown),
                 restoredCount = 0
             )
         }

@@ -1,10 +1,12 @@
 package dev.dettmer.simplenotes.sync
 
+import dev.dettmer.simplenotes.backup.RestoreMode
 import dev.dettmer.simplenotes.models.Note
 import dev.dettmer.simplenotes.models.SyncStatus
 import dev.dettmer.simplenotes.storage.FolderStore
 import dev.dettmer.simplenotes.storage.NoteMutations
 import dev.dettmer.simplenotes.storage.TrashManager
+import dev.dettmer.simplenotes.utils.ActivityLog
 import dev.dettmer.simplenotes.utils.Constants
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -390,6 +392,195 @@ class WebDavSyncServiceRelocatedNoteTest {
         assertEquals("Auflösen ist keine Bearbeitung", editedAt, phone.note()!!.editedAt)
     }
 
+    // ── Verschoben und bearbeitet, die alte Datei liegt noch auf dem Server ───
+
+    /** Das Telefon bearbeitet und verschiebt, das Tablet bearbeitet am alten Platz. Das Aufräumen des Telefons scheitert. */
+    private suspend fun TestScope.bothEditedAndOldFileLeft(tabletLast: Boolean) {
+        everywhere()
+        if (!tabletLast) edit(tablet, "vom Tablet")
+        edit(phone, "vom Telefon")
+        mutations(phone).moveNotes(listOf(filed.id), OTHER)
+        if (tabletLast) edit(tablet, "vom Tablet")
+        phone.dav.respond(path(FOLDER), 503, method = "DELETE")
+        sync(phone)
+        phone.dav.respondNormally(path(FOLDER))
+        assertEquals(listOf(FOLDER, OTHER), serverCopies())
+    }
+
+    private fun editedInTheOldPlace(tabletLast: Boolean, tabletSyncsFirst: Boolean = true, keepLocal: Boolean = true) = runTest {
+        bothEditedAndOldFileLeft(tabletLast)
+
+        repeat(2) { if (tabletSyncsFirst) sync(tablet, phone) else sync(phone, tablet) }
+
+        assertEquals(SyncStatus.CONFLICT, tablet.note()!!.syncStatus)
+        assertEquals("vom Tablet", tablet.note()!!.content)
+        assertEquals(SyncStatus.SYNCED, phone.note()!!.syncStatus)
+        assertEquals("vom Telefon", phone.note()!!.content)
+        assertEquals(listOf(OTHER), serverCopies())
+        assertEquals("vom Telefon", resolver(tablet).fetchServerVersion(filed.id)!!.content)
+
+        assertTrue(resolver(tablet).run { if (keepLocal) keepLocal(filed.id) else useServer(filed.id) })
+        repeat(2) { sync(tablet, phone) }
+        assertActive(OTHER, if (keepLocal) "vom Tablet" else "vom Telefon", shown = listOf(FOLDER, OTHER))
+    }
+
+    @Test fun `the later edit in the old place survives a move that did not clean up`() = editedInTheOldPlace(tabletLast = true)
+
+    @Test fun `the earlier edit in the old place survives a move that did not clean up`() = editedInTheOldPlace(tabletLast = false)
+
+    @Test fun `both edits also survive when the mover syncs again first`() =
+        editedInTheOldPlace(tabletLast = true, tabletSyncsFirst = false)
+
+    @Test fun `the moved version can win over the edit in the old place`() = editedInTheOldPlace(tabletLast = true, keepLocal = false)
+
+    // Der Server nimmt kein Depth: infinity an, jeder Ordner wird einzeln gelistet.
+    @Test fun `the moved file is also found when folders have to be listed one by one`() {
+        phone.dav.refuseDepthInfinity = true
+        editedInTheOldPlace(tabletLast = true)
+    }
+
+    @Test fun `an edit follows a note that was only moved although its old file is still there`() = runTest {
+        everywhere()
+        mutations(phone).moveNotes(listOf(filed.id), OTHER)
+        edit(tablet, "neu")
+        phone.dav.respond(path(FOLDER), 503, method = "DELETE")
+        sync(phone)
+        phone.dav.respondNormally(path(FOLDER))
+
+        repeat(2) { sync(tablet, phone) }
+
+        assertActive(OTHER, "neu", shown = listOf(FOLDER, OTHER))
+        assertIdleSyncIsQuiet()
+    }
+
+    /** Das Tablet schreibt an den alten Platz, nachdem das Telefon dort nachgesehen hat, etwa mit einer älteren Version. */
+    private suspend fun TestScope.editArrivesDuringTheMove(tabletLast: Boolean) {
+        everywhere()
+        if (!tabletLast) edit(tablet, "vom Tablet")
+        edit(phone, "vom Telefon")
+        mutations(phone).moveNotes(listOf(filed.id), OTHER)
+        if (tabletLast) edit(tablet, "vom Tablet")
+        val foreign = tablet.note()!!.copy(syncStatus = SyncStatus.SYNCED)
+        ActivityLog.init(phone.context) // ein Objekt für den ganzen Prozess, zuletzt hat es das Tablet übernommen
+        phone.dav.afterWrite = { if (it == "PUT ${path(OTHER)}") phone.dav.putFile(path(FOLDER), foreign.toJson()) }
+        sync(phone)
+        phone.dav.afterWrite = null
+        tablet.storage.saveNote(foreign)
+        tablet.prefs.edit()
+            .putString(ETagCache.jsonETagKey(filed.id), phone.dav.etag(path(FOLDER)))
+            .putString(ETagCache.baseHashKey(filed.id), foreign.textHash())
+            .apply()
+
+        assertEquals("vom Tablet", Note.fromJson(phone.dav.text(path(FOLDER)).orEmpty())?.content)
+        assertEquals(SyncStatus.CONFLICT, phone.note()!!.syncStatus)
+        assertEquals("vom Telefon", phone.note()!!.content)
+        assertEquals("moved_and_edited", phone.activityLog().last { it.op == ActivityLog.Op.CONFLICT }.why)
+        assertEquals("vom Tablet", resolver(phone).fetchServerVersion(filed.id)!!.content)
+    }
+
+    private fun editDuringTheMove(tabletLast: Boolean, keepLocal: Boolean) = runTest {
+        editArrivesDuringTheMove(tabletLast)
+
+        assertTrue(resolver(phone).run { if (keepLocal) keepLocal(filed.id) else useServer(filed.id) })
+        repeat(2) { sync(phone, tablet) }
+
+        assertActive(OTHER, if (keepLocal) "vom Telefon" else "vom Tablet", shown = listOf(FOLDER, OTHER))
+        assertIdleSyncIsQuiet()
+    }
+
+    @Test fun `a later edit arriving in the old place during the move can be replaced`() =
+        editDuringTheMove(tabletLast = true, keepLocal = true)
+
+    @Test fun `a later edit arriving in the old place during the move can win`() = editDuringTheMove(tabletLast = true, keepLocal = false)
+
+    @Test fun `an earlier edit arriving in the old place during the move can be replaced`() =
+        editDuringTheMove(tabletLast = false, keepLocal = true)
+
+    @Test fun `an earlier edit arriving in the old place during the move can win`() =
+        editDuringTheMove(tabletLast = false, keepLocal = false)
+
+    @Test fun `no device tidies up a version it never had`() = runTest {
+        editArrivesDuringTheMove(tabletLast = true)
+
+        repeat(2) { sync(tablet, phone) }
+
+        assertEquals(listOf(FOLDER, OTHER), serverCopies())
+        assertEquals("vom Telefon", Note.fromJson(phone.dav.text(path(OTHER))!!)!!.content)
+        assertTrue(resolver(phone).keepLocal(filed.id))
+        repeat(2) { sync(phone, tablet) }
+        assertActive(OTHER, "vom Telefon", shown = listOf(FOLDER, OTHER))
+    }
+
+    // Das Tablet hat seinen Text schon oben und ändert danach nur noch etwas anderes. Er ist trotzdem nicht der ältere Stand.
+    @Test fun `an uploaded edit is not replaced by a version that does not know it`() = runTest {
+        editArrivesDuringTheMove(tabletLast = false)
+        tick()
+        phone.dav.putFile(path(OTHER), phone.dav.text(path(OTHER))!!) // jetzt die neueste Datei
+        mutations(tablet).setPinned(listOf(filed.id), true)
+
+        sync(tablet)
+
+        assertEquals(SyncStatus.CONFLICT, tablet.note()!!.syncStatus)
+        assertEquals("vom Tablet", tablet.note()!!.content)
+        assertEquals(listOf(FOLDER, OTHER), serverCopies())
+    }
+
+    // Das dritte Gerät hat die jüngere Fassung schon. Die Entscheidung für die ältere muss dort trotzdem ankommen.
+    @Test fun `taking the older version also reaches a device that has the newer one`() = runTest {
+        editArrivesDuringTheMove(tabletLast = false)
+        val third = SyncHarness().apply { useServerOf(phone) }
+        try {
+            third.storage.saveNote(phone.note()!!.copy(syncStatus = SyncStatus.SYNCED))
+            third.prefs.edit()
+                .putString(ETagCache.jsonETagKey(filed.id), phone.dav.etag(path(OTHER)))
+                .putString(ETagCache.baseHashKey(filed.id), phone.note()!!.textHash())
+                .apply()
+
+            assertTrue(resolver(phone).useServer(filed.id))
+            repeat(2) { sync(phone, third, tablet) }
+
+            assertEquals("vom Tablet", third.note()!!.content)
+            assertActive(OTHER, "vom Tablet", shown = listOf(FOLDER, OTHER))
+        } finally {
+            third.close()
+        }
+    }
+
+    /** Hin, zurück, wieder hin, und nach dem Zurück räumt der Sync nichts mehr auf: Am alten Platz liegt dann eine jüngere eigene Fassung. */
+    @Test fun `moving back and forth is no conflict with the own files`() = runTest {
+        everywhere()
+        phone.dav.respond(path(FOLDER), 503, method = "DELETE")
+        phone.dav.respond(path(OTHER), 503, method = "DELETE")
+        for (folder in listOf(OTHER, FOLDER, RENAMED)) {
+            mutations(phone).moveNotes(listOf(filed.id), folder)
+            edit(phone, "in $folder")
+            sync(phone)
+            assertEquals(SyncStatus.SYNCED, phone.note()!!.syncStatus)
+        }
+        phone.dav.respondNormally(path(FOLDER))
+        phone.dav.respondNormally(path(OTHER))
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertActive(RENAMED, "in $RENAMED", shown = phone.shownFolders())
+    }
+
+    // Einträge aus älteren Versionen kennen die ersetzte Fassung nicht.
+    @Test fun `a queued move without a known version is cleaned up as before`() = runTest {
+        everywhere()
+        mutations(phone).moveNotes(listOf(filed.id), OTHER)
+        phone.dav.respond(path(FOLDER), 503, method = "DELETE")
+        sync(phone)
+        phone.dav.respondNormally(path(FOLDER))
+        queue(phone).forgetReplaced(filed.id)
+        assertEquals(listOf(null), queue(phone).getForCurrentTarget().map { it.etag })
+
+        sync(phone)
+
+        assertEquals(listOf(OTHER), serverCopies())
+        assertTrue(queue(phone).isEmpty())
+    }
+
     private suspend fun TestScope.bothEditedAndDeleted() {
         everywhere()
         edit(phone, "vom Telefon")
@@ -551,12 +742,12 @@ class WebDavSyncServiceRelocatedNoteTest {
     }
 
     /** Server, wie ihn v2.25.0 nach "umbenannt, anderswo bearbeitet" hinterlässt, Geräte frisch aufgesetzt. */
-    private suspend fun TestScope.leftover(stale: String?, current: String, trashed: Boolean = false) {
+    private suspend fun TestScope.leftover(stale: String?, current: String, trashed: Boolean = false, staleText: String = "aktuell") {
         folders(phone).addFolder(FOLDER)
         if (current == RENAMED || stale == RENAMED) folders(phone).rename(FOLDER, RENAMED) else folders(phone).deleteFolder(FOLDER)
         phone.storage.saveNote(anchor)
         sync(phone)
-        putOldCopy(stale, "alt", tick(), editedAt = filed.editedAt, trashedAt = now.takeIf { trashed })
+        putOldCopy(stale, staleText, tick(), editedAt = filed.editedAt, trashedAt = now.takeIf { trashed })
         putOldCopy(current, "aktuell", tick())
         sync(phone, tablet)
     }
@@ -586,6 +777,15 @@ class WebDavSyncServiceRelocatedNoteTest {
         leftover(stale = null, current = FOLDER, trashed = true)
 
         assertActive(FOLDER, "aktuell", shown = listOf(FOLDER))
+        assertIdleSyncIsQuiet()
+    }
+
+    // Auch der ältere Text kann eine Bearbeitung sein, die sonst nirgends mehr steht. Hier hat ihn kein Gerät je gehabt.
+    @Test fun `an older copy with another text is left alone without extra requests`() = runTest {
+        leftover(stale = RENAMED, current = FOLDER, staleText = "alt")
+
+        assertEquals(listOf(FOLDER, RENAMED), serverCopies())
+        listOf(phone, tablet).forEach { assertEquals("aktuell", it.note()!!.content) }
         assertIdleSyncIsQuiet()
     }
 
@@ -631,6 +831,231 @@ class WebDavSyncServiceRelocatedNoteTest {
         assertEquals(emptyList<String?>(), serverCopies())
         assertNull(phone.note())
         assertNull(tablet.note())
+    }
+
+    // Endgültig gelöscht ist sie nur mit Löschvermerk. Sonst fehlt hier bloß die Datei, und die Kopie kann der letzte Rest sein.
+    @Test fun `a copy is kept when the note is missing here but was never deleted`() = runTest {
+        lostEdit()
+        tablet.storage.deleteNote(filed.id)
+        tablet.storage.untrackDeletions(listOf(filed.id))
+        assertFalse(tablet.storage.isNoteDeleted(filed.id))
+        tick()
+        phone.dav.putFile(path(RENAMED), "{") // die gültige Datei ist gerade nicht lesbar
+
+        sync(tablet)
+
+        assertNull(tablet.note())
+        assertEquals("verlorene Bearbeitung", Note.fromJson(phone.dav.text(path(FOLDER)).orEmpty())?.content)
+    }
+
+    // ── Endgültig gelöscht, ohne die letzte Bearbeitung eines anderen Geräts zu kennen ───
+
+    /** Papierkorb und endgültig löschen ohne Sync dazwischen. Auch der Löschauftrag trägt die Uhr des Tests. */
+    private suspend fun purgeOffline(device: SyncHarness) {
+        val bin = TrashManager(device.storage, PendingServerDeletions(device.context, nowMs = ::tick), folders(device), clock = ::tick)
+        bin.moveToTrash(listOf(device.note()!!))
+        bin.purge(listOf(device.note()!!))
+    }
+
+    private suspend fun assertGone() {
+        assertEquals(emptyList<String?>(), serverCopies())
+        listOf(phone, tablet).forEach {
+            assertNull(it.note())
+            assertTrue("offene Aufträge", queue(it).isEmpty())
+        }
+    }
+
+    private fun purgeBeforeSeeingTheEdit(serverClockAheadMs: Long) = runTest {
+        phone.dav.clockAheadMs = serverClockAheadMs
+        everywhere()
+        edit(tablet, "vom Tablet")
+        sync(tablet)
+        purgeOffline(phone)
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertActive(FOLDER, "vom Tablet", shown = listOf(FOLDER))
+        assertIdleSyncIsQuiet()
+    }
+
+    @Test fun `a permanent deletion spares an edit this device has not seen`() = purgeBeforeSeeingTheEdit(0)
+
+    // Der Normalfall: Die Bearbeitung kam vor dem Löschen auf den Server. Dann hält nur der Löschvermerk den Download auf.
+    @Test fun `it also spares an edit that reached the server before the deletion`() = purgeBeforeSeeingTheEdit(-100_000)
+
+    // Der Auftrag für den alten Ordner kennt keine Fassung, und die Datei im Papierkorb ist die neuere.
+    @Test fun `an unseen edit in a deleted folder is spared as well`() = runTest {
+        everywhere()
+        val before = trash(phone).moveToTrash(listOf(phone.note()!!), toRootFrom = setOf(FOLDER))
+        folders(phone).deleteFolder(FOLDER)
+        sync(phone)
+        trash(phone).queueOldPathDeletions(before, setOf(FOLDER))
+        phone.dav.putFile(path(FOLDER), filed.copy(content = "vom Tablet", syncStatus = SyncStatus.SYNCED).toJson())
+        tick()
+        phone.dav.putFile(path(null), phone.dav.text(path(null))!!)
+        trash(phone).purge(listOf(phone.note()!!))
+
+        repeat(2) { sync(phone) }
+
+        assertEquals("vom Tablet", Note.fromJson(phone.dav.text(path(FOLDER)).orEmpty())?.content)
+        assertEquals(SyncStatus.CONFLICT, phone.note()!!.syncStatus)
+        assertEquals("vom Tablet", resolver(phone).fetchServerVersion(filed.id)!!.content)
+    }
+
+    @Test fun `a permanent deletion spares an unseen edit in the old folder`() = runTest {
+        editArrivesDuringTheMove(tabletLast = true)
+        purgeOffline(phone)
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertActive(FOLDER, "vom Tablet", shown = listOf(FOLDER, OTHER))
+    }
+
+    // Die eigene Datei ist die neuere: Sie kommt zurück, die fremde bleibt, und der Nutzer entscheidet.
+    @Test fun `nor is the unseen edit lost when the own file is the newer one`() = runTest {
+        editArrivesDuringTheMove(tabletLast = true)
+        purgeOffline(phone)
+        tick()
+        phone.dav.putFile(path(OTHER), phone.dav.text(path(OTHER))!!)
+
+        repeat(2) { sync(phone) }
+
+        assertEquals(listOf(FOLDER, OTHER), serverCopies())
+        assertEquals(SyncStatus.CONFLICT, phone.note()!!.syncStatus)
+        assertEquals("vom Tablet", resolver(phone).fetchServerVersion(filed.id)!!.content)
+        assertTrue(resolver(phone).useServer(filed.id))
+        repeat(2) { sync(phone, tablet) }
+        assertActive(OTHER, "vom Tablet", shown = listOf(FOLDER, OTHER))
+    }
+
+    // Beim ersten Nachsehen fehlt das Netz, und der Download hat die Datei danach schon als Zweitkopie vermerkt.
+    @Test fun `the edit in the old folder is offered even after a failed check`() = runTest {
+        everywhere()
+        edit(phone, "vom Telefon")
+        mutations(phone).moveNotes(listOf(filed.id), OTHER)
+        phone.dav.respond(path(FOLDER), 503, method = "DELETE")
+        sync(phone)
+        phone.dav.respondNormally(path(FOLDER))
+        phone.dav.putFile(path(FOLDER), filed.copy(content = "vom Tablet", syncStatus = SyncStatus.SYNCED).toJson())
+        tick()
+        phone.dav.putFile(path(OTHER), phone.dav.text(path(OTHER))!!)
+        phone.dav.respond(path(FOLDER), 503, method = "PROPFIND")
+        sync(phone)
+        assertEquals(SyncStatus.SYNCED, phone.note()!!.syncStatus)
+        phone.dav.respondNormally(path(FOLDER))
+
+        sync(phone)
+
+        assertEquals(SyncStatus.CONFLICT, phone.note()!!.syncStatus)
+        assertEquals("vom Tablet", resolver(phone).fetchServerVersion(filed.id)!!.content)
+    }
+
+    @Test fun `a permanent deletion waits while the unseen version cannot be read`() = runTest {
+        everywhere()
+        edit(tablet, "vom Tablet")
+        sync(tablet)
+        purgeOffline(phone)
+        phone.dav.respond(path(FOLDER), 503, method = "GET")
+
+        sync(phone)
+
+        assertEquals(listOf(FOLDER), serverCopies())
+        assertFalse(queue(phone).isEmpty())
+        phone.dav.respondNormally(path(FOLDER))
+        repeat(2) { sync(phone, tablet) }
+        assertActive(FOLDER, "vom Tablet", shown = listOf(FOLDER))
+    }
+
+    /** Nur der erste GET der Datei scheitert: das Nachsehen vor dem Löschen, nicht mehr der Download kurz danach. */
+    private fun failTheCheckOnce() {
+        var gets = 0
+        phone.dav.beforeRequest = { if (it == "GET ${path(FOLDER)}" && gets++ == 1) phone.dav.respondNormally(path(FOLDER)) }
+        phone.dav.respond(path(FOLDER), 503, method = "GET")
+    }
+
+    @Test fun `an unchecked permanent deletion does not hit the edit once it was downloaded`() = runTest {
+        everywhere()
+        purgeOffline(phone)
+        edit(tablet, "vom Tablet")
+        sync(tablet)
+        failTheCheckOnce()
+
+        sync(phone)
+        repeat(2) { sync(phone, tablet) }
+
+        assertActive(FOLDER, "vom Tablet", shown = listOf(FOLDER))
+    }
+
+    @Test fun `an unchecked permanent deletion still removes a note without a new text`() = runTest {
+        everywhere()
+        purgeOffline(phone)
+        mutations(tablet).setPinned(listOf(filed.id), true)
+        sync(tablet)
+        failTheCheckOnce()
+
+        sync(phone)
+        assertNull("wieder da, obwohl gelöscht", phone.note())
+        repeat(2) { sync(phone, tablet) }
+
+        assertEquals(emptyList<String?>(), serverCopies())
+        assertNull(phone.note())
+        assertTrue("offene Aufträge", queue(phone).isEmpty())
+        // Das Anheften war jünger als die Löschung, dort landet sie deshalb im Papierkorb.
+        assertTrue(tablet.note()!!.isTrashed)
+    }
+
+    @Test fun `a note restored from the server is not deleted by an order from before`() = runTest {
+        everywhere()
+        purgeOffline(phone)
+        assertTrue(phone.service(UnconfinedTestDispatcher(testScheduler)).restoreFromServer(RestoreMode.MERGE).isSuccess)
+        assertEquals("alt", phone.note()!!.content)
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertActive(FOLDER, "alt", shown = listOf(FOLDER))
+    }
+
+    @Test fun `a permanent deletion still wins over a change without a new text`() = runTest {
+        everywhere()
+        mutations(tablet).setPinned(listOf(filed.id), true)
+        sync(tablet)
+        purgeOffline(phone)
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertGone()
+    }
+
+    // Am alten Platz liegt noch die eigene Fassung von vor der Bearbeitung.
+    @Test fun `a permanent deletion takes the own older version in the old folder along`() = runTest {
+        everywhere()
+        edit(phone, "vom Telefon")
+        mutations(phone).moveNotes(listOf(filed.id), OTHER)
+        phone.dav.respond(path(FOLDER), 503, method = "DELETE")
+        sync(phone)
+        phone.dav.respondNormally(path(FOLDER))
+        purgeOffline(phone)
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertGone()
+    }
+
+    // Der Sync läuft, solange „Rückgängig“ noch steht: Der alte Platz wird erst danach vorgemerkt, ohne bekannte Fassung.
+    @Test fun `a note purged right after its folder does not come back`() = runTest {
+        everywhere()
+        val inside = listOf(phone.note()!!)
+        val before = trash(phone).moveToTrash(inside, toRootFrom = setOf(FOLDER))
+        folders(phone).deleteFolder(FOLDER)
+        sync(phone)
+        trash(phone).queueOldPathDeletions(before, setOf(FOLDER))
+        PendingServerDeletions(phone.context, nowMs = ::tick).let {
+            TrashManager(phone.storage, it, folders(phone), clock = ::tick).purge(listOf(phone.note()!!))
+        }
+
+        repeat(2) { sync(phone, tablet) }
+
+        assertGone()
     }
 
     private fun purgeWhileEditedElsewhere(serverClockAheadMs: Long) = runTest {

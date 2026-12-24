@@ -67,7 +67,9 @@ class E2eeMigrationFinishTest {
             note("archive").copy(archivedAt = 6L)
         )
         val gone = DeletionRecord("gone", System.currentTimeMillis(), "other")
-        h.dav.putFile("/notes/deletions.json", DeletionTracker().apply { upsertIfNewer(gone) }.toJson())
+        // Bis v2.27.0 blieb der Eintrag einer Notiz stehen, die nach dem Löschen wieder hochging.
+        val alive = DeletionRecord(notes[0].id, System.currentTimeMillis(), "other")
+        h.dav.putFile("/notes/deletions.json", DeletionTracker().apply { listOf(gone, alive).forEach(::upsertIfNewer) }.toJson())
         h.dav.clearRequests()
 
         assertEquals(MigrationStatus(MigrationPhase.DONE, MigrationStop.FINISHED), start())
@@ -83,7 +85,7 @@ class E2eeMigrationFinishTest {
         val ledger = DeletionSyncManager.parseLedger(
             com.google.gson.JsonParser.parseString(open("/notes-e2ee/deletions.json", E2eeCrypto.DELETIONS)!!.decodeToString())
         )
-        assertTrue(ledger.deletedNotes.contains(gone))
+        assertEquals(listOf(gone), ledger.deletedNotes)
         assertFalse(E2eeKeyStore(h.context).migrating)
 
         h.dav.clearRequests()
@@ -171,6 +173,25 @@ class E2eeMigrationFinishTest {
         h.dav.clearRequests()
         assertEquals(MigrationStop.FINISHED, start().reason)
         assertTrue(h.dav.writes().isEmpty())
+    }
+
+    /** Ein beigetretenes Gerät hat eine hier gelöschte Notiz wieder hochgeladen und ihren Eintrag gestrichen. */
+    @Test fun anEntryRemovedByAJoinedDeviceDoesNotBlockTheEnd() = runTest {
+        synced(note("a"))
+        val back = note("back")
+        val gone = DeletionRecord(back.id, System.currentTimeMillis(), "other")
+        h.dav.putFile("/notes/deletions.json", DeletionTracker().apply { upsertIfNewer(gone) }.toJson())
+        h.dav.loseResponse = "PUT /notes-e2ee/deletions.json"
+        assertEquals(MigrationStatus(MigrationPhase.PUBLISH, MigrationStop.NETWORK), start())
+        h.dav.loseResponse = null
+
+        fun put(name: String, context: String, json: String) =
+            h.dav.putFile("/notes-e2ee/$name", E2eeCrypto.seal(key(), context, json.toByteArray()))
+        put("deletions.json", E2eeCrypto.DELETIONS, DeletionTracker().toJson())
+        assertEquals(MigrationStatus(MigrationPhase.PUBLISH, MigrationStop.OWNERSHIP), start())
+
+        put("${back.id}.json", E2eeCrypto.noteContext(back.id), back.toJson())
+        assertEquals(MigrationStop.FINISHED, start().reason)
     }
 
     @Test fun conflictInTheLastSourceDownloadStopsBeforeSwitchingAndCanBeAborted() = runTest {
@@ -344,8 +365,12 @@ class E2eeMigrationFinishTest {
         assertTrue(service().syncNotes(null).isSuccess)
         assertNull(target(c.id))
 
+        // Von vor dem Einschalten: die Löschung einer Notiz, die inzwischen wieder lebt.
+        val old = DeletionRecord(a.id, System.currentTimeMillis(), "other")
+        h.dav.putFile("/notes/deletions.json", DeletionTracker().apply { upsertIfNewer(old) }.toJson())
         h.dav.clearRequests()
         service().disableEncryption()
+        assertEquals(listOf(c.id), DeletionTracker.fromJson(h.dav.text("/notes/deletions.json")!!)!!.deletedNotes.map { it.id })
         assertEquals("DELETE /notes-e2ee/", h.dav.writes().last { !it.contains("-assets") })
         assertFalse(h.dav.exists("/notes-e2ee/"))
         assertFalse(SyncUrlBuilder(h.prefs).e2eeLayout)
@@ -358,6 +383,42 @@ class E2eeMigrationFinishTest {
         val notes = h.storage.loadAllNotes()
         assertEquals(setOf(a.id, b.id), notes.map { it.id }.toSet())
         assertTrue(notes.none { it.isTrashed })
+    }
+
+    /** Die Klartext-Dateien schreibt das ausschaltende Gerät neu, ihr ETag passt also bei keiner Notiz. */
+    @Test fun turningOffElsewhereKeepsAnOpenEditAndOnlyAsksWhenBothChangedTheText() = runTest {
+        val tablet = SyncHarness()
+        try {
+            tablet.enableMigration()
+            tablet.useServerOf(h)
+            val (x, y) = synced(note("x"), note("y", "work"))
+            assertEquals(MigrationStop.FINISHED, start().reason)
+            val other = tablet.service(UnconfinedTestDispatcher(testScheduler))
+            other.joinEncryption(PASSPHRASE)
+            assertTrue(other.syncNotes(null).isSuccess)
+            for (n in listOf(x, y)) {
+                tablet.storage.updateNote(n.id) {
+                    it.copy(content = "tablet edit", updatedAt = it.updatedAt + 10, syncStatus = SyncStatus.PENDING)
+                }
+            }
+            h.storage.updateNote(y.id) { it.copy(content = "phone edit", updatedAt = it.updatedAt + 5, syncStatus = SyncStatus.PENDING) }
+            assertTrue(service().syncNotes(null).isSuccess)
+            service().disableEncryption()
+
+            assertTrue(other.syncNotes(null).e2eeBlocked)
+            other.disableEncryption()
+            assertTrue(other.syncNotes(null).isSuccess)
+
+            assertEquals(SyncStatus.SYNCED, tablet.storage.loadNote(x.id)?.syncStatus)
+            assertEquals("tablet edit", Note.fromJson(h.dav.text("/notes/${x.id}.json")!!)?.content)
+            assertEquals(SyncStatus.CONFLICT, tablet.storage.loadNote(y.id)?.syncStatus)
+            assertEquals("tablet edit", tablet.storage.loadNote(y.id)?.content)
+            assertEquals("phone edit", Note.fromJson(h.dav.text("/notes/work/${y.id}.json")!!)?.content)
+            assertTrue(service().syncNotes(null).isSuccess)
+            assertEquals("tablet edit", local(x.id).content)
+        } finally {
+            tablet.close()
+        }
     }
 
     /** Gerätewechsel: Prefs samt Layout-Flag zurückgespielt, Schlüssel nicht (Backup-Ausschluss). Der Code reicht. */
