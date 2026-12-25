@@ -16,6 +16,7 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Neu unter Einstellungen → Sicherheit: deine Notizen auf dem Server mit einer Passphrase verschlüsseln ([#9](https://github.com/inventory69/simple-notes-sync/issues/9)). Lesen können sie nur deine Geräte, der Server speichert verschlüsselte Dateien
 - Beim Einschalten legst du eine Passphrase fest und bekommst einen Wiederherstellungscode. Bewahre beide gut auf: Verlierst du beide, lassen sich die Notizen auf dem Server nicht entschlüsseln
 - Deine Notizen werden in einen neuen, verschlüsselten Ordner auf dem Server kopiert. Der alte, unverschlüsselte Ordner bleibt vorerst dort. Ihn zu entfernen geht in einer späteren Version
+- Fehlt ein Bild einer Notiz auf deinem Gerät und auf dem Server, nennt die App die Notiz und fragt, ob es ohne das Bild weitergehen soll
 - Weitere Geräte treten mit der Passphrase oder dem Wiederherstellungscode bei. Beim Ausschalten werden die Notizen wieder unverschlüsselt geschrieben
 - Bevor die verschlüsselte Kopie gelöscht wird, liest die App jede geschriebene Datei zurück und vergleicht sie. Was nicht richtig angekommen ist, wird neu geschrieben. Hilft das nicht, bleibt die Verschlüsselung an. Sie bleibt auch an, solange ein anderes Gerät laufend Notizen ändert, und die App bittet dich, es gleich noch einmal zu versuchen
 - Notizen, die du mit eingeschalteter Verschlüsselung endgültig gelöscht hast, bleiben auch nach dem Ausschalten gelöscht, selbst wenn ein anderes Gerät seitdem nicht synchronisiert hat
@@ -45,6 +46,27 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 **Geteilte Ordner nach einem Lesefehler** ([8b30f2b](https://github.com/inventory69/simple-notes-sync/commit/8b30f2b))
 - Konnte der Server die gemeinsame Ordnerliste oder die Liste gelöschter Notizen nicht liefern, etwa nach einem Timeout, konnte der nächste Sync sie mit dem Stand dieses Geräts allein ersetzen. Ordner, Farben und Löschungen anderer Geräte bleiben jetzt erhalten, und der Sync versucht es beim nächsten Mal erneut
+
+**Abgebrochene Uploads** ([11546fd](https://github.com/inventory69/simple-notes-sync/commit/11546fd))
+- Bricht die Verbindung beim Hochladen einer Notiz ab, lädt der nächste Sync sie noch einmal hoch. Die App meldet keinen Konflikt mit deiner eigenen Änderung mehr, und ein verschlüsselter Ordner synchronisiert normal weiter
+- Bilder, die nur zum Teil auf dem Server angekommen sind, werden erneut hochgeladen, und nur zum Teil geladene Bilder werden nicht mehr gespeichert
+
+**Abgebrochene Uploads der gemeinsamen Listen** ([be51701](https://github.com/inventory69/simple-notes-sync/commit/be51701))
+- Die Liste gelöschter Notizen und die Ordnerliste auf dem Server teilen sich alle deine Geräte. Bricht die Verbindung beim Hochladen einer der beiden ab, schreiben deine Geräte sie bei den nächsten Syncs wieder vollständig. Bisher konnte eine verschlüsselte Liste unlesbar bleiben, und Löschungen warteten weiter
+- Löschungen und Ordner anderer Geräte bleiben erhalten. Die App ersetzt nur eine Liste, die eindeutig abgeschnitten ist, nie nach einem Netzfehler, bei einem anderen Schlüssel oder in einem neueren Format
+
+**Abgebrochene Uploads von Markdown-Dateien** ([4ab9db7](https://github.com/inventory69/simple-notes-sync/commit/4ab9db7))
+- Ist nur der Anfang einer Markdown-Datei auf dem Server angekommen, schreibt das Gerät, das sie gesendet hat, sie beim nächsten Sync neu
+- Synchronisiert ein anderes Gerät mit Markdown-Import vorher, behält es die vollständige Notiz und zeigt einen Konflikt. „Meine behalten“ schreibt die Datei wieder ganz, „Server-Fassung nehmen“ übernimmt den kürzeren Text. Ist die Datei wieder vollständig, verschwindet der Konflikt von selbst
+- Dieselbe Frage kommt, wenn in einem anderen Editor nur das Ende einer Notiz entfernt wurde und die `updated`-Zeit gleich blieb. Alle anderen Bearbeitungen werden wie bisher übernommen
+
+**Bild-Links in Code-Beispielen** ([3372185](https://github.com/inventory69/simple-notes-sync/commit/3372185), [6abc160](https://github.com/inventory69/simple-notes-sync/commit/6abc160))
+- Ein Bild-Link in Backticks, etwa in einer Notiz über Markdown, erscheint in der App und im PDF als Text. Vorher stand dort ein Platzhalter für ein fehlendes Bild
+- Beim Teilen oder Kopieren einer Notiz als Text bleiben solche Beispiele, wie sie sind
+
+**Notizen bis zum Bildschirmrand** ([0054388](https://github.com/inventory69/simple-notes-sync/commit/0054388), [d2346c8](https://github.com/inventory69/simple-notes-sync/commit/d2346c8))
+- Mit dem neuen Design scrollen Notizen und Checklisten im Editor hinter die Navigationsleiste, wie in der Notizliste. Die letzte Zeile bleibt dabei frei
+- Im Querformat mit 3-Tasten-Navigation bleiben Notizkarten und Zahnrad neben der Systemleiste
 
 **Umlaute beim Sortieren von Checklisten** ([689b279](https://github.com/inventory69/simple-notes-sync/commit/689b279))
 - In den Sortierungen A → Z und Z → A stehen Einträge wie „Äpfel“ oder „Öl“ jetzt beim Grundbuchstaben statt hinter Z
@@ -82,7 +104,7 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### 🌍 Übersetzungen
 
-- **Chinesisch (vereinfacht)** (99%): [@heretic43](https://github.com/heretic43), hamburger2048
+- **Chinesisch (vereinfacht)** (100%): [@heretic43](https://github.com/heretic43), hamburger2048
 - **Italienisch** (91%): [@redenfire](https://github.com/redenfire)
 - **Russisch** (99%): PONYATIN
 - Die neuen Texte dieses Releases gibt es vorerst auf Englisch, Deutsch, Russisch und Chinesisch, die anderen Sprachen folgen mit dem nächsten Update

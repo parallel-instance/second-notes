@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import dev.dettmer.simplenotes.BuildConfig
 import dev.dettmer.simplenotes.R
 import dev.dettmer.simplenotes.crypto.E2eeState
+import dev.dettmer.simplenotes.models.DeletionRecord
 import dev.dettmer.simplenotes.models.DeletionTracker
 import dev.dettmer.simplenotes.models.Note
 import dev.dettmer.simplenotes.models.SyncStatus
@@ -226,6 +227,8 @@ class WebDavSyncService(
         folderStore = folderStore
     )
 
+    private val sentUploads = SentUploads(context, eTagCache, urlBuilder) // 🆕 v2.28.0
+
     private val relocatedNotes = RelocatedNotes(
         storage = storage,
         eTagCache = eTagCache,
@@ -234,6 +237,7 @@ class WebDavSyncService(
         pendingDeletions = PendingServerDeletions(context),
         markdownSyncManager = markdownSyncManager,
         markdownEnabled = ::markdownFeaturesEnabled,
+        sentUploads = sentUploads,
         e2ee = e2ee
     )
 
@@ -255,6 +259,7 @@ class WebDavSyncService(
         onMissingServerDir = { connectionManager.notesDirEnsured = false },
         connectionManager = connectionManager,
         relocatedNotes = relocatedNotes,
+        sentUploads = sentUploads,
         e2ee = e2ee
     )
 
@@ -279,7 +284,7 @@ class WebDavSyncService(
         e2ee = e2ee
     )
 
-    private val deletionSyncManager = DeletionSyncManager(urlBuilder, e2ee) // 🆕 shared ledger
+    private val deletionSyncManager = DeletionSyncManager(urlBuilder, e2ee, prefs) // 🆕 shared ledger
 
     // 🆕 Bild-Attachments
     private val assetStore = AssetStore(context)
@@ -622,8 +627,12 @@ class WebDavSyncService(
     internal var migrationStatus: MigrationStatus? = null
         private set
 
-    internal suspend fun startMigration(passphrase: String, recovery: String, replaceLeftover: Boolean = false): MigrationStatus =
-        migrationPaused { run(passphrase, recovery, replaceLeftover) }
+    internal suspend fun startMigration(
+        passphrase: String,
+        recovery: String,
+        replaceLeftover: Boolean = false,
+        skipMissingImages: Boolean = false
+    ): MigrationStatus = migrationPaused { run(passphrase, recovery, replaceLeftover, skipMissingImages) }
 
     /** Siehe [E2eeMigration.abort]. */
     internal suspend fun abortMigration(): MigrationStatus = migrationPaused { abort() }
@@ -1084,7 +1093,7 @@ class WebDavSyncService(
 
                 // 🆕 v2.19.0: Step 4.1 — gescheiterte MD-Kopien früherer Syncs nachziehen. Vor dem
                 // Import, damit der die frisch geschriebenen Dateien ausschließt.
-                val storedExportProblems = ExportProblems.load(prefs)
+                var storedExportProblems = ExportProblems.load(prefs)
                 if (mdExport) {
                     // ponytail: Hat der Upload eben eine getrashte Notiz aus dem Set gelöscht, löscht
                     // der Retry sie ein zweites Mal — ein DELETE, 404 toleriert, nur im Fehlerfall.
@@ -1097,11 +1106,25 @@ class WebDavSyncService(
                     mdLastError = retry.failed.values.lastOrNull() ?: mdLastError
                     markdownExportedNoteIds = markdownExportedNoteIds + retry.exportedIds
                 }
+                // Schon hier merken: Ist das Netz weg, scheitert gleich der ganze Sync. Der nächste hielte die halbe Kopie
+                // von diesem Gerät sonst für eine fremde Änderung, statt sie neu zu schreiben.
+                if (mdFailedIds.isNotEmpty()) {
+                    val soFar = (storedExportProblems ?: ExportProblems()).copy(
+                        markdownFailedIds = mdFailedIds.toSet(),
+                        markdownReason = mdLastError?.let(::mapSyncExceptionToMessage) ?: storedExportProblems?.markdownReason
+                    )
+                    logExportFailTransitions(storedExportProblems, soFar)
+                    ExportProblems.save(prefs, soFar)
+                    storedExportProblems = soFar
+                }
 
                 // Step 4.5: Process pending server deletions (queued from offline deletes)
                 Logger.d(TAG, "📍 Step 4.5: Processing pending server deletions")
                 val pendingOutcome = processPendingServerDeletions(webdav, serverUrl)
                 purgedFromServerCount = pendingOutcome.purgedCount
+                sentUploads.tidy {
+                    (storage.loadAllNotes().map { it.id } + PendingServerDeletions(context).getAll().map { it.id }).toSet()
+                }
 
                 // Re-Seed ist Pflicht: deleteFromServer entfernt die ID lokal, das Seeding fügt
                 // sie aus dem Ledger wieder ein (nötig für detectDeletions.purgedRemotely).
@@ -1218,10 +1241,11 @@ class WebDavSyncService(
                         // 🆕 v1.11.0: Pass exported note IDs to prevent re-import of just-exported files.
                         // 🆕 Also exclude IDs whose JSON was just taken from the server (new, remote
                         // newer, tied-timestamp edit) so a stale MD mirror cannot override it this cycle.
+                        // 🆕 v2.28.0: Auch gescheiterte Exporte, dort liegt eine alte oder halbe Kopie von hier.
                         markdownImportedCount = importMarkdownFiles(
                             webdav,
                             serverUrl,
-                            markdownExportedNoteIds + adoptedFromDownloadIds
+                            markdownExportedNoteIds + adoptedFromDownloadIds + mdFailedIds
                         )
                         Logger.d(TAG, "✅ Auto-imported: $markdownImportedCount Markdown files")
 
@@ -1404,7 +1428,9 @@ class WebDavSyncService(
                 deletionSyncManager.appendAllAndUpload(
                     webdav,
                     deletionSyncManager.deletionsFileUrl(serverUrl),
-                    records
+                    records,
+                    retried = pending.filter { it.confirmed }.mapTo(mutableSetOf()) { it.id },
+                    alive = { livingAgain(webdav, serverUrl, it) }
                 )
             }
             val acknowledged = done.filter { it in pathOnly || ledger?.confirmed == true }
@@ -1499,7 +1525,8 @@ class WebDavSyncService(
     ) {
         try {
             val url = deletionSyncManager.deletionsFileUrl(serverUrl)
-            val remoteLedger = prefetched ?: deletionSyncManager.downloadRemote(webdav, url) ?: return
+            val remoteLedger = prefetched
+                ?: deletionSyncManager.appendAllAndUpload(webdav, url, emptyList()) { livingAgain(webdav, serverUrl, it) }.tracker
             if (remoteLedger.deletedNotes.isEmpty()) return
             val localTracker = storage.loadDeletionTracker()
             val now = System.currentTimeMillis()
@@ -1513,6 +1540,19 @@ class WebDavSyncService(
         } catch (e: Exception) {
             Logger.w(TAG, "⚠️ Shared deletions ledger seed failed (non-fatal): ${e.message}")
         }
+    }
+
+    /**
+     * 🆕 v2.28.0: Welche dieser gelöschten Notizen leben wieder? Beim Löschen verschwindet erst die Datei, dann kommt der Eintrag.
+     * Liegt sie da, hat ein anderes Gerät die Notiz wieder hochgeladen, auch wenn seine Bearbeitung älter ist als das Löschen.
+     * Nur „liegt hier lokal“ reicht nicht, dann stünde das Löschen hier noch aus.
+     */
+    private fun livingAgain(webdav: WebDavClient, serverUrl: String, records: Collection<DeletionRecord>): Set<String> {
+        val files = webdav.findNoteFiles(urlBuilder, connectionManager, serverUrl, records.mapTo(mutableSetOf()) { it.id })
+        files.failure?.let { throw it }
+        return records.filter { record ->
+            files.of(record.id).isNotEmpty() || (storage.loadNoteSync(record.id)?.updatedAt ?: 0L) > record.deletedAt
+        }.mapTo(mutableSetOf()) { it.id }
     }
 
     private suspend fun syncFolderMetadataSafe(

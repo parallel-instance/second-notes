@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - New under Settings → Security: encrypt your notes on the server with a passphrase ([#9](https://github.com/inventory69/simple-notes-sync/issues/9)). Only your devices can read them, the server stores encrypted files
 - Turning it on asks for a passphrase and shows a recovery code. Keep both safe: if you lose both, the notes on the server cannot be decrypted
 - Your notes are copied into a new, encrypted folder on the server. The old unencrypted folder stays there for now. Removing it becomes possible in a later version
+- If an image of a note is missing on your device and on the server, the app names the note and asks whether to continue without it
 - Other devices join with the passphrase or the recovery code. Turning encryption off writes the notes back unencrypted
 - Before the encrypted copy is deleted, the app reads back every file it has written and compares it. Anything that did not arrive correctly is written again. If that does not help, encryption stays on. It also stays on while another device keeps changing notes, and the app asks you to try again in a moment
 - Notes you deleted permanently while encryption was on stay deleted after it is turned off, even if another device had not synced since
@@ -45,6 +46,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 **Shared Folders After a Failed Read** ([8b30f2b](https://github.com/inventory69/simple-notes-sync/commit/8b30f2b))
 - If the server could not deliver the shared folder list or the list of deleted notes, for example after a timeout, the next sync could replace it with this device's state alone. Folders, colors and deletions from other devices are now kept, and the sync tries again next time
+
+**Interrupted Uploads** ([11546fd](https://github.com/inventory69/simple-notes-sync/commit/11546fd))
+- If the connection drops while a note is being uploaded, the next sync uploads it again. The app no longer reports a conflict with your own change, and syncing an encrypted folder continues as usual
+- Images that only partly reached the server are uploaded again, and partly downloaded images are no longer saved
+
+**Interrupted Uploads of the Shared Lists** ([be51701](https://github.com/inventory69/simple-notes-sync/commit/be51701))
+- The list of deleted notes and the folder list on the server are shared by all your devices. If the connection drops while one of them is being uploaded, your devices write it again completely within the next syncs. Before, an encrypted list could stay unreadable, and deletions kept waiting
+- Deletions and folders from other devices are kept. The app only replaces a list that is clearly cut off, never after a network error, with a different key or in a newer format
+
+**Interrupted Uploads of Markdown Files** ([4ab9db7](https://github.com/inventory69/simple-notes-sync/commit/4ab9db7))
+- If only the beginning of a Markdown file reached the server, the device that sent it writes the whole file again with its next sync
+- If another device with Markdown import syncs before that, it keeps the complete note and shows a conflict. "Keep mine" writes the whole file again, "Use server version" takes the shorter text. Once the file is complete again, the conflict goes away on its own
+- The same question appears when only the end of a note was removed in another editor and the `updated` time stayed the same. All other edits are imported as before
+
+**Image Links in Code Examples** ([3372185](https://github.com/inventory69/simple-notes-sync/commit/3372185), [6abc160](https://github.com/inventory69/simple-notes-sync/commit/6abc160))
+- An image link in backticks, for example in a note about Markdown, is shown as text in the app and in PDFs. Before, a placeholder for a missing image appeared there
+- Sharing or copying a note as text keeps such examples as they are
+
+**Notes Up to the Screen Edge** ([0054388](https://github.com/inventory69/simple-notes-sync/commit/0054388), [d2346c8](https://github.com/inventory69/simple-notes-sync/commit/d2346c8))
+- With the new design, notes and checklists in the editor scroll behind the navigation bar, like the note list. The last line stays clear of the bar
+- In landscape with three-button navigation, the note cards and the settings button stay next to the system bar
 
 **Accented Letters in Checklist Sorting** ([689b279](https://github.com/inventory69/simple-notes-sync/commit/689b279))
 - In the A → Z and Z → A sorts, entries like "Äpfel" or "Öl" are sorted under their base letter instead of after Z
@@ -82,7 +104,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### 🌍 Translations
 
-- **Chinese (Simplified)** (99%): [@heretic43](https://github.com/heretic43), hamburger2048
+- **Chinese (Simplified)** (100%): [@heretic43](https://github.com/heretic43), hamburger2048
 - **Italian** (91%): [@redenfire](https://github.com/redenfire)
 - **Russian** (99%): PONYATIN
 - The new texts of this release are in English, German, Russian and Chinese for now and follow in the other languages with the next update

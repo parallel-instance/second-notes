@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isSpecified
@@ -98,7 +99,7 @@ private const val FULL_WIDTH_PERCENT = 100
  * and inline formatting (bold, italic, strikethrough, inline code, links).
  */
 // Abbau: TECH_DEBT_ROADMAP.md §4 (Bestand, keinem Refactoring-Slice zugeordnet)
-@Suppress("CyclomaticComplexMethod", "LongMethod")
+@Suppress("CyclomaticComplexMethod", "LongMethod", "LongParameterList")
 @Composable
 fun MarkdownPreview(
     blocks: List<MarkdownBlock>,
@@ -111,6 +112,8 @@ fun MarkdownPreview(
     // Gesetzt: Tipp auf `Inline-Code` kopiert ihn, Codeblöcke bekommen ein Kopier-Symbol. Aufruf nach dem Kopieren.
     onCodeCopied: (() -> Unit)? = null,
     scrollState: ScrollState = rememberScrollState(),
+    // Abstand am Ende des Inhalts, scrollt mit: der Editor reicht bis hinter die Gestenleiste.
+    bottomPadding: Dp = 0.dp,
     // UI-Beta (E10): einfacher Tipp auf Text. Links, Bilder und Kästchen verbrauchen ihren Tipp
     // selbst (Main-Pass, Kind zuerst; das Kästchen per eigenem detectTapGestures), langes Drücken
     // bleibt bei der Textauswahl.
@@ -171,7 +174,7 @@ fun MarkdownPreview(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(scrollModifier)
-                .padding(horizontal = Dimensions.SpacingSmall)
+                .padding(start = Dimensions.SpacingSmall, end = Dimensions.SpacingSmall, bottom = bottomPadding)
         ) {
             var i = 0
             while (i < blocks.size) {
@@ -760,7 +763,6 @@ private fun buildParagraphInlineContent(
 ): Pair<AnnotatedString, Map<String, InlineTextContent>> {
     val inlineContent = mutableMapOf<String, InlineTextContent>()
     var imageIndex = 0
-    var imageOrdinalOffset = 0
     val annotated = buildAnnotatedString {
         var pos = 0
         for (match in INLINE_COMBINED_REGEX.findAll(text)) {
@@ -771,10 +773,9 @@ private fun buildParagraphInlineContent(
                 val assetName = match.groupValues[INLINE_GROUP_IMAGE_ASSET]
                 val altInfo = parseImageAlt(match.groupValues[INLINE_GROUP_IMAGE_ALT])
                 val cleanAlt = altInfo.cleanAlt
-                // Jeder IMAGE_REGEX-Match im Paragraph zählt, unabhängig davon ob er später ein
-                // InlineTextContent bekommt — muss exakt den findAll-Index treffen, den
-                // MarkdownEngine.parse() für [startOrdinal] verwendet hat.
-                val ordinal = startOrdinal + imageOrdinalOffset++
+                // Jeder IMAGE_REGEX-Match im Paragraph zählt, auch einer in Inline-Code: muss exakt den
+                // findAll-Index treffen, den MarkdownEngine.parse() für [startOrdinal] verwendet hat.
+                val ordinal = startOrdinal + MarkdownEngine.IMAGE_REGEX.findAll(text.substring(0, match.range.first)).count()
                 val aspect = aspects[assetName]
                 if (aspect != null) {
                     val key = "img:${imageIndex++}"
