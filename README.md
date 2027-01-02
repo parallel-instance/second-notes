@@ -45,7 +45,7 @@ I built this so my notes would sync with the WebDAV server at home on their own,
 - **Images in notes.** Paste or pick them, resize them, place several side by side.
 - **Fast checklists.** Drag an item across the divider to check it, unchecking puts it back where it was, and a read mode turns a list into tap to check.
 - **Widgets you can write in.** Edit a note in a small card over the home screen and check items right in the widget.
-- **Obsidian and desktop.** Optional Markdown copies of every note on the server, edits made there come back into the app. [Simple Notes Desktop](https://github.com/inventory69/simple-notes-desktop) for Windows and Linux uses the same folder.
+- **Obsidian and desktop.** Optional Markdown copies of every note on the server, edits made there come back into the app. [Simple Notes Desktop](https://github.com/notedav/notedav-desktop) for Windows and Linux uses the same folder.
 - **Coming from Google Keep?** Import a Takeout export, checklists and colors included.
 - **Private by design.** Local only folders that never leave the phone, app lock, encrypted backups, no analytics and no Google services.
 - **Free and open source (FOSS).** AGPL v3, on F-Droid and IzzyOnDroid. Material 3 design with light, dark and AMOLED themes, 12 languages.
@@ -58,8 +58,8 @@ All features: [docs/FEATURES.md](docs/FEATURES.md)
 
 1. Get the server files:
    ```bash
-   git clone https://github.com/inventory69/simple-notes-sync.git
-   cd simple-notes-sync/server
+   git clone https://github.com/notedav/notedav-android.git
+   cd notedav-android/server
    ```
 2. Create the config and the folder for your notes:
    ```bash
@@ -88,7 +88,7 @@ Already running Nextcloud or another WebDAV server? Skip the server part. The [q
 
 ## What's next
 
-End-to-end encryption is in beta, feedback is welcome in [#9](https://github.com/inventory69/simple-notes-sync/issues/9). Ideas and votes on what comes after that live in [Discussions](https://github.com/inventory69/simple-notes-sync/discussions/categories/ideas).
+End-to-end encryption is in beta, feedback is welcome in [#9](https://github.com/notedav/notedav-android/issues/9). Ideas and votes on what comes after that live in [Discussions](https://github.com/notedav/notedav-android/discussions/categories/ideas).
 
 ## Documentation
 
@@ -102,7 +102,7 @@ End-to-end encryption is in beta, feedback is welcome in [#9](https://github.com
 
 ## Contributing
 
-Bug reports and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Feature ideas go to [Discussions](https://github.com/inventory69/simple-notes-sync/discussions/categories/ideas).
+Bug reports and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Feature ideas go to [Discussions](https://github.com/notedav/notedav-android/discussions/categories/ideas).
 
 Translations happen on [Weblate](https://hosted.weblate.org/engage/simple-notes-sync/), which hosts this project for free. Thank you!
 
